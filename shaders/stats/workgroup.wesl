@@ -130,6 +130,11 @@ fn mean_center_f32(
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
 ///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `m2` too large.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
+///
 /// @family reduce_online_stats
 /// @variant type=f32
 /// Successful computation requires at least `WORKGROUP_SIZE` free ordinary scratch words.
@@ -268,6 +273,12 @@ public fn reduce_online_stats_fast_f32(
 /// which count as 16 bytes each toward the device's workgroup storage limit.
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
+///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `comoment` inaccurate.
+/// No incorrect result has been observed for this function.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
 ///
 /// @family reduce_online_covariance
 /// @variant type=f32
@@ -418,6 +429,11 @@ public fn reduce_online_covariance_fast_f32(
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
 ///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `m2`, `m3` and `m4` inaccurate.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
+///
 /// @family reduce_online_moments
 /// @variant type=f32
 /// Successful computation requires at least `WORKGROUP_SIZE` free ordinary scratch words.
@@ -528,6 +544,11 @@ fn mean_center_vec2f(
 /// entry point, which count as 16 bytes each toward the device's workgroup storage limit.
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
+///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `m2` too large.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
 ///
 /// @family reduce_online_stats
 /// @variant type=vec2f
@@ -671,6 +692,12 @@ public fn reduce_online_stats_fast_vec2f(
 /// entry point, which count as 16 bytes each toward the device's workgroup storage limit.
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
+///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `comoment` inaccurate.
+/// No incorrect result has been observed for this function.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
 ///
 /// @family reduce_online_covariance
 /// @variant type=vec2f
@@ -825,6 +852,11 @@ public fn reduce_online_covariance_fast_vec2f(
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
 ///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `m2`, `m3` and `m4` inaccurate.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
+///
 /// @family reduce_online_moments
 /// @variant type=vec2f
 /// Successful computation requires at least `4 * WORKGROUP_SIZE` free ordinary scratch words.
@@ -938,6 +970,11 @@ fn mean_center_vec3f(
 /// entry point, which count as 16 bytes each toward the device's workgroup storage limit.
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
+///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `m2` too large.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
 ///
 /// @family reduce_online_stats
 /// @variant type=vec3f
@@ -1081,6 +1118,12 @@ public fn reduce_online_stats_fast_vec3f(
 /// entry point, which count as 16 bytes each toward the device's workgroup storage limit.
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
+///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `comoment` inaccurate.
+/// No incorrect result has been observed for this function.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
 ///
 /// @family reduce_online_covariance
 /// @variant type=vec3f
@@ -1235,6 +1278,11 @@ public fn reduce_online_covariance_fast_vec3f(
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
 ///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `m2`, `m3` and `m4` inaccurate.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
+///
 /// @family reduce_online_moments
 /// @variant type=vec3f
 /// Successful computation requires at least `4 * WORKGROUP_SIZE` free ordinary scratch words.
@@ -1348,6 +1396,11 @@ fn mean_center_vec4f(
 /// entry point, which count as 16 bytes each toward the device's workgroup storage limit.
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
+///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `m2` too large.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
 ///
 /// @family reduce_online_stats
 /// @variant type=vec4f
@@ -1491,6 +1544,12 @@ public fn reduce_online_stats_fast_vec4f(
 /// entry point, which count as 16 bytes each toward the device's workgroup storage limit.
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
+///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `comoment` inaccurate.
+/// No incorrect result has been observed for this function.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
 ///
 /// @family reduce_online_covariance
 /// @variant type=vec4f
@@ -1644,6 +1703,11 @@ public fn reduce_online_covariance_fast_vec4f(
 /// entry point, which count as 16 bytes each toward the device's workgroup storage limit.
 /// They are the variables of `nibe_gpu::collectives::reduce`, shared by every type, so an
 /// entry point that also calls those reductions pays for them once.
+///
+/// Known issue: on DX12, samples that are very large compared with their spread can
+/// make `m2`, `m3` and `m4` inaccurate.
+/// Subtracting a rough center from the samples before pushing them reduces the risk. See
+/// [known issues](../known_issues.md#workgroup-statistics-of-very-large-values-on-dx12).
 ///
 /// @family reduce_online_moments
 /// @variant type=vec4f

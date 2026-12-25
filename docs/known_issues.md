@@ -347,6 +347,39 @@ calling `hue_to_rgb`, `rotate_hue`, `mix_hue` or the HSL and HSV functions
 that use them in `colour::hsl_hsv`. Without the workaround, `hue_to_rgb(-0.75)`
 gave the colour at `0.75` turns instead of `0.25` turns.
 
+## Workgroup statistics of very large values on DX12
+
+**Platforms:** DX12 through wgpu with the DXC shader compiler. Observed on
+an NVIDIA RTX 3050 Laptop GPU with driver 621.47 and DXC from Windows SDK
+10.0.26100.0, without subgroups. The same tests pass on Vulkan on that GPU
+and on Metal on an Apple M1 Max.
+
+**Status:** open; tracked in
+[phayes/nibe#6](https://github.com/phayes/nibe/issues/6). Last reproduced on
+2026-12-24.
+
+The workgroup reductions in `stats::workgroup` can report spread that isn't in
+the data when the samples are very large compared with their spread. In the
+failing tests, every sample equals the same value, about
+$`8.6 \times 10^{17}`$ in magnitude, so the sums that measure spread should be
+close to zero. They came out larger than the tests allow. The sample count was
+correct, and the mean was within the tests' tolerance.
+
+The likely cause is that the compiler changes the order of a subtraction and
+an addition. WGSL allows this, but here rounding then removes a small
+correction to the mean.
+
+| Function | Module | Effect |
+| --- | --- | --- |
+| `reduce_online_stats` | `stats::workgroup` | `m2`, and the variance computed from it, can be too large. |
+| `reduce_online_moments` | `stats::workgroup` | `m2`, `m3` and `m4`, and the variance, skewness and kurtosis computed from them, can be wrong. |
+| `reduce_online_covariance` | `stats::workgroup` | Uses the same calculation, so `comoment` may be affected. No incorrect result was observed. |
+
+**What callers can do.** If your samples are far from zero compared with their
+spread, subtract a rough center, such as a typical sample, from each one before
+adding it to an accumulator. Add the center back to the resulting mean. The
+spread doesn't change.
+
 ## Unsigned division and remainder on Apple Silicon
 
 **Platforms:** Metal on Apple Silicon. Observed on an Apple M1 Max running
