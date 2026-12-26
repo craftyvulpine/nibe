@@ -1,0 +1,148 @@
+import nibe_gpu::numerics::poisson::{relax_poisson_2d, relax_poisson_3d};
+import nibe_gpu::math::float::comparison::{approx_eq_abs_f32, approx_eq_abs_vec2f};
+
+// Allow a few ulps for sums, division and blending at unit scale.
+const tol = 0.000002;
+
+@expects(true)
+fn test_relaxation_3d() -> bool {
+    let one = vec3f(1.0);
+    let two = vec3f(2.0);
+    return approx_eq_abs_vec2f(vec2f(
+        relax_poisson_3d(1.0, two, two, one, one, 3.0, one, 1.0),
+        relax_poisson_3d(1.0, two, two, one, one, 3.0, one, 1.5),
+    ), vec2f(1.5, 1.75), tol);
+}
+
+{% for t in [named_types.vec2f, named_types.vec3f] %}
+{% set count = 4 if t.lanes == 2 else 8 %}
+{% set relax = "relax_poisson_" ~ t.dim %}
+
+@expects(-7.0)
+fn test_all_closed_{{ t.dim }}() -> f32 {
+    return {{ relax }}(-7.0, {{ t.one }}, {{ t.zero }}, {{ t.zero }}, {{ t.zero }}, 5.0, {{ t.one }}, 1.5);
+}
+
+@expects(true)
+fn test_each_closed_face_{{ t.dim }}() -> bool {
+    // Every open neighbour is 2. The source adds 1 to their mean.
+    let one = {{ t.one }};
+    let two = {{ t.wgsl }}(2.0);
+    let source = -{{ 2 * t.lanes - 1 }}.0;
+    for (var i = 0u; i < {{ t.lanes }}u; i++) {
+        var weights = one;
+        weights[i] = 0.0;
+        var values = two;
+        values[i] = -1000.0;
+        let low = {{ relax }}(1.0, values, two, weights, one, source, one, 1.0);
+        let high = {{ relax }}(1.0, two, values, one, weights, source, one, 1.0);
+        if (!approx_eq_abs_vec2f(vec2f(low, high), vec2f(3.0), tol)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+@expects(true)
+fn test_tiny_open_face_{{ t.dim }}() -> bool {
+    // One face of weight 2^-60. The old centre dwarfs the answer.
+    let tiny = 8.673617379884035e-19f;
+    var weights = {{ t.zero }};
+    weights.x = tiny;
+    let result = {{ relax }}(1152921504606846976.0, {{ t.wgsl }}(4.0), {{ t.zero }}, weights, {{ t.zero }}, tiny, {{ t.one }}, 1.0);
+    return approx_eq_abs_f32(result, 3.0, tol);
+}
+
+@expects(true)
+fn test_mixed_weights_{{ t.dim }}() -> bool {
+    // The tiny face contributes 2^-60 times 2^60. The other face
+    // contributes zero but brings the coefficient sum to 1 in f32.
+    var low_weight = {{ t.zero }};
+    var high_weight = {{ t.zero }};
+    low_weight.x = 8.673617379884035e-19f;
+    high_weight.y = 1.0;
+    let result = {{ relax }}(
+        0.0, {{ t.wgsl }}(1152921504606846976.0), {{ t.zero }},
+        low_weight, high_weight, 0.0, {{ t.one }}, 1.0,
+    );
+    return approx_eq_abs_f32(result, 1.0, tol);
+}
+
+@expects(true)
+fn test_asymmetric_faces_{{ t.dim }}() -> bool {
+    // In units of 1/32 the x and y faces contribute 346 with weight 200.
+    {% if t.lanes == 3 %}
+    // The z faces add 14 with weight 2.5.
+    {% endif %}
+    // The source subtracts 16.
+    let result = {{ relax }}(
+        -1.0, {{ literal(t, [1, 3, 5][:t.lanes]) }}, {{ literal(t, [2, 4, 6][:t.lanes]) }},
+        {{ literal(t, [0.5, 0.75, 0.5][:t.lanes]) }}, {{ literal(t, [1, 0.25, 0.75][:t.lanes]) }},
+        0.5, {{ literal(t, [0.5, 2, 4][:t.lanes]) }}, 0.5,
+    );
+    let solution = {{ "330.0 / 200.0" if t.lanes == 2 else "344.0 / 202.5" }};
+    return approx_eq_abs_f32(result, 0.5 * (solution - 1.0), tol);
+}
+
+@expects(true)
+fn test_red_black_sweeps_{{ t.dim }}() -> bool {
+    // The interior values 1 through {{ count }} in row-major order have the
+    // discrete Laplacian below with fixed zero edges.
+    {% if t.lanes == 2 %}
+    var grid: array<f32, 16>;
+    let cells = array(5u, 6u, 9u, 10u);
+    let sources = array(1.0f, -3.0f, -7.0f, -11.0f);
+    {% else %}
+    var grid: array<f32, 64>;
+    let cells = array(21u, 22u, 25u, 26u, 37u, 38u, 41u, 42u);
+    let sources = array(4.0f, -1.0f, -6.0f, -11.0f, -16.0f, -21.0f, -26.0f, -31.0f);
+    {% endif %}
+    let one = {{ t.one }};
+    let zero = {{ t.zero }};
+
+    // One simultaneous half step from zero gives -source / {{ 4 * t.lanes }}.
+    // The last cell has the largest error. Allow about eight ulps near
+    // 6 for division, subtraction and the first red-black update.
+    let step_tol = 0.000004;
+    var initial_error = 0.0;
+    for (var i = 0u; i < {{ count }}u; i++) {
+        let value = {{ relax }}(0.0, zero, zero, one, one, sources[i], one, 0.5);
+        grid[cells[i]] = value;
+        initial_error = max(initial_error, abs(value - f32(i + 1u)));
+    }
+    if (!approx_eq_abs_f32(initial_error, {{ "21.0 / 8.0" if t.lanes == 2 else "65.0 / 12.0" }}, step_tol)) {
+        return false;
+    }
+
+    for (var sweep = 0u; sweep < 16u; sweep++) {
+        for (var colour = 0u; colour < 2u; colour++) {
+            for (var i = 0u; i < {{ count }}u; i++) {
+                if ((countOneBits(i) + {{ t.lanes }}u) % 2u != colour) {
+                    continue;
+                }
+                let p = cells[i];
+                {% if t.lanes == 2 %}
+                let low = vec2f(grid[p - 1u], grid[p - 4u]);
+                let high = vec2f(grid[p + 1u], grid[p + 4u]);
+                {% else %}
+                let low = vec3f(grid[p - 1u], grid[p - 4u], grid[p - 16u]);
+                let high = vec3f(grid[p + 1u], grid[p + 4u], grid[p + 16u]);
+                {% endif %}
+                grid[p] = {{ relax }}(grid[p], low, high, one, one, sources[i], one, 1.0);
+            }
+        }
+        // The last cell is even. Its neighbours still sum to {{ '10/8' if t.lanes == 2 else '58/12' }}.
+        if (sweep == 0u && !approx_eq_abs_f32(grid[{{ 10 if t.lanes == 2 else 42 }}u], {{ "49.0 / 16.0" if t.lanes == 2 else "215.0 / 36.0" }}, step_tol)) {
+            return false;
+        }
+    }
+
+    // Allow accumulated rounding at the largest solution value.
+    for (var i = 0u; i < {{ count }}u; i++) {
+        if (!approx_eq_abs_f32(grid[cells[i]], f32(i + 1u), 0.00001)) {
+            return false;
+        }
+    }
+    return true;
+}
+{% endfor %}
