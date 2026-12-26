@@ -21,11 +21,22 @@
 //! The single-axis stencils accept scalar or vector samples. For vectors
 //! they differentiate each component independently using the same spacing.
 //!
-//! The 2D and 3D functions take samples around a point `p`,
+//! The 2D and 3D central differences take samples around a point `p`,
 //! one step away along each axis. `x_minus` is the sample at `p` minus
 //! `spacing.x` along x, and `x_plus` the sample at `p` plus `spacing.x`; the
 //! `y` and `z` samples follow the same pattern. [`central_laplacian`] and
 //! [`central_hessian`] also take the sample at `p` itself.
+//!
+//! On a staggered grid, [`face_gradient`] takes scalars at adjacent cell
+//! centres and gives each derivative halfway between them, on a cell face.
+//! [`face_divergence`] takes components on opposite faces and gives the
+//! divergence at the cell centre. Each cell stores its low faces. Its high
+//! x face is the next cell's low x face, and likewise for the other axes.
+//!
+//! Use these one-cell differences to detect changes between adjacent cells.
+//! [`central_gradient`] and [`central_divergence`] keep the result on the
+//! same grid as the samples but span two cells. They give zero for values
+//! that alternate between +1 and -1 because opposite neighbours agree.
 //!
 //! `spacing` is the distance between neighbouring samples on each axis, in the
 //! units you want the derivatives in. Use `1` on each axis for derivatives per
@@ -37,6 +48,9 @@
 //! poor or zero result.
 //!
 //! ### Grid edges
+//!
+//! For staggered grids, supply boundary face values or exterior cell
+//! samples according to your boundary conditions.
 //!
 //! Use [`forward_derivative`] at the low end of an axis and
 //! [`backward_derivative`] at the high end. Each needs two neighbours on
@@ -51,8 +65,10 @@
 //! ### Accuracy
 //!
 //! For smooth fields the 2D and 3D stencils have second-order truncation
-//! error in the largest spacing. Up to rounding, their first derivatives
-//! are exact for quadratic fields and their second derivatives for cubics.
+//! error in the largest spacing at the stated result locations. For
+//! [`face_gradient`] this applies to each component at its own face centre.
+//! Up to rounding, first derivatives are exact for quadratic fields and
+//! second derivatives for cubics.
 //! The single-axis stencils give their accuracy below.
 //!
 //! Each difference subtracts nearby samples, so its rounding error is relative
@@ -294,6 +310,39 @@ public fn central_jacobian_{{ t.dim }}(
         ({{ axis }}_plus - {{ axis }}_minus) / (2.0 * spacing.{{ axis }}),
         {% endfor %}
     );
+}
+
+/// Returns the gradient of a scalar field on the low faces of a cell.
+///
+/// Pass the scalar at the cell centre as `centre`. Each component of `low`
+/// is the scalar at the previous cell centre along that axis. The x result
+/// is `(centre - low.x) / spacing.x` at the centre of the low x face, and
+/// likewise for the other axes. Every component of `spacing` must be positive.
+///
+{{ variant("face_gradient", dim=t.dim) }}
+@must_use
+public fn face_gradient_{{ t.dim }}(centre: f32, low: {{ t.wgsl }}, spacing: {{ t.wgsl }}) -> {{ t.wgsl }} {
+    return (centre - low) / spacing;
+}
+
+/// Returns the divergence at the cell centre from a vector field on its faces.
+///
+/// `low.x` and `high.x` are the x components at the centres of the low and
+/// high x faces, both measured along positive x. Take `high.x` from the
+/// next cell's stored low x component, and likewise for each axis.
+/// The result sums
+/// `(high.x - low.x) / spacing.x` and the corresponding terms for the other
+/// axes. Every component of `spacing` must be positive.
+///
+{{ variant("face_divergence", dim=t.dim) }}
+@must_use
+public fn face_divergence_{{ t.dim }}(low: {{ t.wgsl }}, high: {{ t.wgsl }}, spacing: {{ t.wgsl }}) -> f32 {
+    let d = (high - low) / spacing;
+    {% if t.lanes == 2 %}
+    return d.x + d.y;
+    {% else %}
+    return d.x + d.y + d.z;
+    {% endif %}
 }
 {% endfor %}
 
