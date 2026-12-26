@@ -1,0 +1,89 @@
+//! Solve triangular systems with one or more right-hand sides in a caller's
+//! workgroup array. For a lower factor `l`, solve $`L L^T X = B`$ in place
+//! with two calls on the same initialized regions.
+//!
+//! ```wesl
+//! tile_solve_lower(&pool, l, b, n, r, ctx);
+//! tile_solve_lower_transpose(&pool, l, b, n, r, ctx);
+//! ```
+//!
+//! ### Shared contract
+//!
+//! Compute stage only. Requires `unrestricted_pointer_parameters`.
+//! Every lane of any workgroup size calls in the same
+//! order in uniform control flow with its entry-point `ctx`. Pass the same
+//! pool and workgroup-uniform regions and dimensions. Use constants, uniform
+//! buffers or `workgroupUniformLoad` for dimensions.
+//!
+//! For positive `n` and `r`, borrow disjoint live regions in `pool` for the
+//! `n × n` factor `a` and `n × r` right-hand sides `b`. They need at least
+//! `n * n` and `n * r` words respectively. Products must fit in `u32`, with
+//! `length <= SCRATCH_SIZE` and `first <= SCRATCH_SIZE - length` for each.
+//! Store each `f32` as one bitcast `u32` at `first + row * columns + column`.
+//! Initialize the specified triangle including the diagonal and all of `b`.
+//! The other triangle is ignored. The factor stays unchanged.
+//!
+//! Entry and exit barriers order prior writes and make the solution visible
+//! to every lane before either region can be reused. No extra scratch is
+//! needed and both allocations remain with the caller.
+//!
+//! The named triangle and all right-hand sides must satisfy the library-wide
+//! `f32` input limits. Diagonal magnitudes must be in the range `2^-60` to `2^60`,
+//! excluding zero and subnormal divisors.
+//! Products, residuals and quotients must stay finite and normal or
+//! zero in `f32`. Each step divides the pivot row
+//! then subtracts its contribution from unsolved rows. Expect rounding error
+//! to grow with cancellation and ill-conditioning. No singularity check or
+//! fixed relative error bound is provided.
+
+import workgroup::arena::Allocation;
+import workgroup::context::{WORKGROUP_SIZE, WorkgroupContext, require_workgroup_config};
+import workgroup::scratch::SCRATCH_SIZE;
+
+fn solve(
+    pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
+    a: Allocation, b: Allocation, n: u32, r: u32,
+    forward: bool, transposed: bool, ctx: WorkgroupContext,
+) {
+    require_workgroup_config();
+    workgroupBarrier();
+    for (var step = 0u; step < n; step++) {
+        let remaining = n - step - 1u;
+        let pivot = select(remaining, step, forward);
+        let base = b.first + pivot * r;
+        let diagonal = bitcast<f32>((*pool)[a.first + pivot * n + pivot]);
+        for (var j = ctx.index; j < r; j += WORKGROUP_SIZE) {
+            let x = bitcast<f32>((*pool)[base + j]) / diagonal;
+            (*pool)[base + j] = bitcast<u32>(x);
+        }
+        workgroupBarrier();
+
+        // Each lane updates distinct entries outside the now read-only pivot row.
+        for (var i = ctx.index; i < remaining * r; i += WORKGROUP_SIZE) {
+            let row = select(0u, pivot + 1u, forward) + i / r;
+            let col = i % r;
+            let at = b.first + row * r + col;
+            let offset = select(row * n + pivot, pivot * n + row, transposed);
+            let coefficient = bitcast<f32>((*pool)[a.first + offset]);
+            let x = bitcast<f32>((*pool)[base + col]);
+            (*pool)[at] = bitcast<u32>(bitcast<f32>((*pool)[at]) - coefficient * x);
+        }
+        workgroupBarrier();
+    }
+}
+{% for name, triangle, order in [
+    ("lower", "lower triangle", "first to last"),
+    ("upper", "upper triangle", "last to first"),
+    ("lower_transpose", "transpose of the lower triangle", "last to first")
+] %}
+
+/// Overwrites `b` with the solution using the {{ triangle }}
+/// of `a`, processing rows from {{ order }}. The module's shared contract
+/// applies. This collective borrows `n * n + n * r` words in `pool`.
+public fn tile_solve_{{ name }}(
+    pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
+    a: Allocation, b: Allocation, n: u32, r: u32, ctx: WorkgroupContext,
+) {
+    solve(pool, a, b, n, r, {{ "true" if name == "lower" else "false" }}, {{ "true" if name == "lower_transpose" else "false" }}, ctx);
+}
+{% endfor %}
