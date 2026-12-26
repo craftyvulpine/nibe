@@ -400,6 +400,7 @@ public fn central_jacobian_2d(
 /// is the scalar at the previous cell centre along that axis. The x result
 /// is `(centre - low.x) / spacing.x` at the centre of the low x face, and
 /// likewise for the other axes. Every component of `spacing` must be positive.
+/// Use [`central_gradient`] for a gradient at the cell centre.
 ///
 /// @family face_gradient
 /// @variant dim=2d
@@ -412,9 +413,9 @@ public fn central_jacobian_2d(
 /// `low.x` and `high.x` are the x components at the centres of the low and
 /// high x faces, both measured along positive x. Take `high.x` from the
 /// next cell's stored low x component, and likewise for each axis.
-/// The result sums
-/// `(high.x - low.x) / spacing.x` and the corresponding terms for the other
-/// axes. Every component of `spacing` must be positive.
+/// The result sums `(high.x - low.x) / spacing.x` and the corresponding
+/// terms for the other axes. Every component of `spacing` must be positive.
+/// Use [`central_divergence`] when the vectors are sampled at cell centres.
 ///
 /// @family face_divergence
 /// @variant dim=2d
@@ -457,6 +458,7 @@ public fn central_jacobian_3d(
 /// is the scalar at the previous cell centre along that axis. The x result
 /// is `(centre - low.x) / spacing.x` at the centre of the low x face, and
 /// likewise for the other axes. Every component of `spacing` must be positive.
+/// Use [`central_gradient`] for a gradient at the cell centre.
 ///
 /// @family face_gradient
 /// @variant dim=3d
@@ -469,9 +471,9 @@ public fn central_jacobian_3d(
 /// `low.x` and `high.x` are the x components at the centres of the low and
 /// high x faces, both measured along positive x. Take `high.x` from the
 /// next cell's stored low x component, and likewise for each axis.
-/// The result sums
-/// `(high.x - low.x) / spacing.x` and the corresponding terms for the other
-/// axes. Every component of `spacing` must be positive.
+/// The result sums `(high.x - low.x) / spacing.x` and the corresponding
+/// terms for the other axes. Every component of `spacing` must be positive.
+/// Use [`central_divergence`] when the vectors are sampled at cell centres.
 ///
 /// @family face_divergence
 /// @variant dim=3d

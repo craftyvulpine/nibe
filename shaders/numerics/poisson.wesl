@@ -9,14 +9,17 @@
 //!
 //! For in-place red-black sweeps, update cells with an even coordinate
 //! sum in one dispatch, then cells with an odd sum in a separate dispatch.
-//! Each open face must join opposite colours. A `relaxation` strictly
-//! between 1 and 2 intentionally overshoots and may speed convergence.
+//! Each open face must join opposite colours. Use `relaxation` strictly
+//! between 0 and 2. Values above 1 intentionally overshoot and may speed
+//! convergence.
+//!
 //! For parallel updates that read one buffer and write another, use a
 //! positive `relaxation` of at most 1 and swap buffers after each sweep.
 //! In closed regions without fixed values, use less than 1. At 1,
 //! alternating errors can swap signs indefinitely.
 
-/// Returns the new scalar value at `centre` after one Poisson relaxation step.
+/// Returns the cell's new value after one Poisson relaxation step from
+/// its current value `centre`.
 ///
 /// Each component of `low` and `high` gives the neighbour on the negative
 /// and positive side of that axis, respectively. Each component of
@@ -63,7 +66,8 @@ public fn relax_poisson_2d(
     return (1.0 - relaxation) * centre + relaxation * solution;
 }
 
-/// Returns the new scalar value at `centre` after one Poisson relaxation step.
+/// Returns the cell's new value after one Poisson relaxation step from
+/// its current value `centre`.
 ///
 /// Each component of `low` and `high` gives the neighbour on the negative
 /// and positive side of that axis, respectively. Each component of

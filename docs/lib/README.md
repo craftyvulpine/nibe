@@ -9,7 +9,7 @@
 | [Colour](colour.md) | sRGB transfer curves, luminance, HSL, HSV, Oklab and OKLCh, hue rotation, blend modes, compositing, tone mapping, and colour palettes. |
 | [Device](device.md) | Scans, reductions, sorting, histograms, compaction and weight-capped runs across workgroups. |
 | [Curve](curve.md) | Bézier, Hermite, Catmull–Rom, and B-spline curves, arc lengths, curvature, bounding boxes, closest points, and parametric surfaces. |
-| [Diff](diff.md) | Finite differences on regular grids, including gradients, Jacobians, Hessians and derivatives at grid edges. |
+| [Diff](diff.md) | Finite differences on regular grids, including staggered face gradients and divergence, Jacobians, Hessians and derivatives at grid edges. |
 | [Dispatch](dispatch.md) | Workgroup counts, invocation indices, and grid-stride loops for compute dispatches. |
 | [Encoding](encoding.md) | Quantization, normalized integers, octahedral encoding, and compact numeric formats. |
 | [Filtering](filtering.md) | Binomial blur, convolution and correlation on images and volumes, edge detection and dithering. |
@@ -21,6 +21,7 @@
 | [Math](math.md) | Arithmetic, complex numbers, interpolation, smooth ramps, numerical functions, and vector operations. |
 | [Memory](memory.md) | Multidimensional indexing, strides, alignment, and buffer layout utilities. |
 | [Noise](noise.md) | Perlin, simplex, Worley, curl, and fractal noise. |
+| [Numerics](numerics.md) | Weighted Poisson relaxation, quadrature, root finding and time integration. |
 | [Rand](rand.md) | Pseudorandom generators, probability distributions, shape sampling, and low-discrepancy sequences. |
 | [Sampling](sampling.md) | Boundary-aware texel loads, reconstruction weights, triplanar projection and blending. |
 | [SDF](sdf.md) | Signed distances to basic shapes, and operators that combine, round, repeat, and mirror them. |
