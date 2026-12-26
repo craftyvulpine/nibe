@@ -1,6 +1,6 @@
 ---
 name: add-functions
-description: Add WESL functions to new or existing Nibe library modules, including requested roadmap items. Coordinate the latest Astra workers in separate worktrees, review each commit with Claude Fable, and integrate approved work locally.
+description: Add WESL functions to new or existing Nibe library modules, including requested roadmap items. Coordinate the latest Astra workers in separate worktrees, review each commit with Claude Fable or Opus, and integrate approved work locally.
 ---
 
 # Add functions to Nibe
@@ -22,6 +22,21 @@ test files, new helpers and dependencies across assignments. Explain overlaps
 and ask the user how to sequence dependent work before launching the affected
 workers. Continue with independent assignments.
 
+## Choose the Claude reviewer
+
+Use `$claude-subagent` with `--purpose review --mode read` for scope
+decisions and every review, including amendments and rebases. Set `--cwd`
+to the worktree under review so Claude can inspect its files.
+
+Prefer `--model fable`. If Fable is unavailable because of model access,
+capacity, usage limits or insufficient credits, use `--model opus` without
+asking. Go straight to Opus if the limit is already known or Fable would
+require unapproved spending. After a Fable availability error, give Opus
+the same prompt in a fresh session and output directory. Keep the same
+revision and evidence. A negative review or an unrelated error is no reason
+to switch models. Verify the actual model and complete response, and report
+any fallback.
+
 ## Launch Astra workers
 
 Use a fresh, user-visible Codex Desktop chat per assignment so the user can
@@ -30,10 +45,10 @@ steer each worker directly. Use the latest available Astra model listed by
 workers active, subject to host limits. Fill slots as workers finish.
 
 - Check authorization for opening and messaging worker chats and sharing
-  module diffs and relevant guide excerpts with Claude Fable for review.
+  module diffs and relevant guide excerpts with Claude for review.
   Ask together for any missing permissions.
-  If the required tools or models are unavailable, report the blocker.
-  Do not silently substitute a different model or a background worker.
+  If the required worker tools or Astra model are unavailable, report the
+  blocker. Do not substitute a different worker model or a background worker.
 - Use `list_projects` to match the checkout. Call `create_thread` with a
   short title, the project ID, a `worktree` environment starting from the
   integration branch, and the brief below. Track each thread ID, model,
@@ -101,12 +116,12 @@ On Apple Silicon, stagger GPU runs to avoid concurrent Metal tests.
 ### Requests to expand an assignment
 
 Relay every request and its rationale to the user. Check for conflicts with
-other assignments and ask Claude Fable for an independent decision on the
-specific proposal via `$claude-subagent` with `--purpose review --mode context`.
+other assignments and ask the Claude reviewer for an independent decision
+on the specific proposal.
 
-If you and Fable both explicitly approve the same scope, tell the user what
+If you and Claude both explicitly approve the same scope, tell the user what
 you approved and let the worker proceed without waiting for a reply.
-Otherwise, including when Fable is unavailable, ask the user to decide and
+Otherwise, including when neither model can review, ask the user to decide and
 keep the proposed change on hold. Respect any limits the user has set.
 Send the decision to the worker, update affected assignments before edits
 begin and review the resulting diff as usual.
@@ -120,11 +135,10 @@ begin and review the resulting diff as usual.
    Verify scope and a single commit over the recorded worker base. Recover
    missing evidence from the worker. Bind test results and reviews to that
    exact hash and parent. Restart review if the worker amends it.
-3. Use `$claude-subagent` with `--purpose review --mode context` for Claude
-   Fable. Supply the assignment, hash, parent, complete diff from Git,
-   relevant guide excerpts and test evidence. Request findings by file and
-   line for that revision. Confirm the model and a complete review before
-   approval. Report a blocked review and hold that module if it cannot run.
+3. Give the Claude reviewer the assignment, hash, parent, complete diff
+   from Git, relevant guide excerpts and test evidence. Request findings by
+   file and line for that revision. If no verified Claude review is available,
+   report the blocker and hold that module.
    When available, also ask an independent read-only Codex reviewer for a
    second pass with the hash and worktree. Keep reviewers out of the edits.
 4. Check scope, names, placement, rendered comments, contract boundaries,
@@ -135,7 +149,7 @@ begin and review the resulting diff as usual.
 5. Verify findings against the code. Combine them with useful prior art and
    send one set of changes to the same worker. Have it rerun its checks,
    amend and report the new hash. Inspect `git diff <old> <new>` and repeat
-   review on the revised commit, including Fable. Aim for two rounds. If
+   review on the revised commit, including Claude. Aim for two rounds. If
    fixes stop converging, summarize open findings and ask how to proceed.
 
 ## Integrate and verify
@@ -144,7 +158,7 @@ Serialize integration as modules clear review. Keep other reviews moving.
 Have the worker rebase onto the current integration tip, resolve conflicts,
 rerun its checks and report the new hash. Compare the approved and rebased
 patches yourself with `git range-diff <old>^! <new>^!`. Repeat review,
-including Fable, for changed patches or changes in behavior from the new
+including Claude, for changed patches or changes in behavior from the new
 base. Confirm the tested hash is the worker tip and its sole parent is the
 current integration HEAD. Run `git merge --ff-only <approved-hash>` in the
 main checkout. If the base advanced, repeat the rebase and verification.
