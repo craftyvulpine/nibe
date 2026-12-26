@@ -9,6 +9,11 @@ you multiply each frequency by a number and transform back.
 transform blocks that fit in one workgroup, up to four complex numbers per
 lane. They need no host plan and no storage buffer of their own.
 
+For a two-dimensional grid already in workgroup memory, use
+[`tile_fft`](../lib/collectives.md#module-collectivestile_fft). It transforms
+separate real and imaginary [tiles](../workgroup.md#workgroup-tiles) in
+place. Each dimension must be a power of two and can be as small as one.
+
 ## Where each element goes
 
 Each lane passes four complex numbers as the columns of a `mat4x2f`. If your

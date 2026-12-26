@@ -32,6 +32,11 @@ in their owning modules; include them in the resource contract.
 word per scalar item, or `K * WORKGROUP_SIZE` free words for `K` items
 per lane. Cooperative loads and stores do not allocate scratch.
 
+[Workgroup tiles](../workgroup.md#workgroup-tiles) borrow live allocations
+from the caller. Keep the same row-major layout across operations so one
+collective can read another's output directly. The caller checks allocation
+success and releases the regions once every lane has finished using them.
+
 Scalar reductions, scans, segmented operations and ranking need
 `WORKGROUP_SIZE` free ordinary words. Vector reductions and scans need
 `4 * WORKGROUP_SIZE`, storing components in four consecutive scalar slots per

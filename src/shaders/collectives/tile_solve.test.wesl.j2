@@ -9,6 +9,8 @@ import nibe_gpu::collectives::raw::tile_solve::{
     tile_solve_lower as raw_lower, tile_solve_upper as raw_upper,
     tile_solve_lower_transpose as raw_lower_transpose,
 };
+{% from "testing/scratch_regions.j2" import acquire_regions, release_regions %}
+{% set regions = [("before", 1), ("a", 9), ("between", 1), ("b", 6), ("after", 1)] %}
 
 var<workgroup> pool: array<u32, SCRATCH_SIZE>;
 
@@ -52,15 +54,7 @@ fn check_tiles(
 @expects(vec3<bool>(true))
 fn test_tile_solve_{{ layer }}(ctx: WorkgroupContext) -> vec3<bool> {
     {% if layer == "scratch" %}
-    let before = scratch_acquire(1u, ctx);
-    let a = scratch_acquire(9u, ctx);
-    let between = scratch_acquire(1u, ctx);
-    let b = scratch_acquire(6u, ctx);
-    let after = scratch_acquire(1u, ctx);
-    if !allocation_ok(before) || !allocation_ok(a) || !allocation_ok(between)
-        || !allocation_ok(b) || !allocation_ok(after) {
-        return vec3(false);
-    }
+    {{ acquire_regions(regions, "vec3(false)") }}
     {% else %}
     let a = Allocation(1u, 9u);
     let b = Allocation(11u, 6u);
@@ -84,8 +78,7 @@ fn test_tile_solve_{{ layer }}(ctx: WorkgroupContext) -> vec3<bool> {
     {{ prefix }}upper({{ arg }}a, b, 3u, 2u, ctx);
     let third = check_tiles(&{{ words }}, upper, solution);
     {% if layer == "scratch" %}
-    let released = scratch_release(after, ctx) & scratch_release(b, ctx)
-        & scratch_release(between, ctx) & scratch_release(a, ctx) & scratch_release(before, ctx);
+    {{ release_regions(regions) }}
     return vec3(first, second, third && released);
     {% else %}
     return vec3(first, second, third);

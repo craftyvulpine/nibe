@@ -71,11 +71,8 @@ fn solve(
         workgroupBarrier();
     }
 }
-{% for name, triangle, order in [
-    ("lower", "lower triangle", "first to last"),
-    ("upper", "upper triangle", "last to first"),
-    ("lower_transpose", "transpose of the lower triangle", "last to first")
-] %}
+{% from "collectives/tile_solve.j2" import systems %}
+{% for name, triangle, order in systems %}
 
 /// Overwrites `b` with the solution using the {{ triangle }}
 /// of `a`, processing rows from {{ order }}. The module's shared contract

@@ -6,6 +6,8 @@ import nibe_gpu::collectives::raw::tile_fft::{
     tile_fft as raw_tile_fft, inverse_tile_fft as raw_inverse_tile_fft,
 };
 import nibe_gpu::math::float::comparison::approx_eq_abs_vec2f;
+{% from "testing/scratch_regions.j2" import acquire_regions, release_regions %}
+{% set regions = [("before", 1), ("re", 32), ("gap", 1), ("im", 32), ("after", 1)] %}
 
 var<workgroup> pool: array<u32, SCRATCH_SIZE>;
 
@@ -31,12 +33,7 @@ fn test_{{ prefix }}tile_fft_rectangle(ctx: WorkgroupContext) -> bool {
     let re = plane(1u);
     let im = plane(34u);
     {% else %}
-    let before = scratch_acquire(1u, ctx);
-    let re = scratch_acquire(32u, ctx);
-    let gap = scratch_acquire(1u, ctx);
-    let im = scratch_acquire(32u, ctx);
-    let after = scratch_acquire(1u, ctx);
-    if !allocation_ok(before) || !allocation_ok(gap) || !allocation_ok(after) || !allocation_ok(re) || !allocation_ok(im) { return false; }
+    {{ acquire_regions(regions) }}
     {% endif %}
     if ctx.index == 0u {
         {{ words }}[0] = 101u;
@@ -67,9 +64,8 @@ fn test_{{ prefix }}tile_fft_rectangle(ctx: WorkgroupContext) -> bool {
     }
     ok = ok && {{ words }}[0] == 101u && {{ words }}[33] == 102u && {{ words }}[66] == 103u;
     {% if not raw %}
-    {% for region in ["after", "im", "gap", "re", "before"] %}
-    ok = scratch_release({{ region }}, ctx) && ok;
-    {% endfor %}
+    {{ release_regions(regions) }}
+    ok = ok && released;
     {% endif %}
     return ok;
 }

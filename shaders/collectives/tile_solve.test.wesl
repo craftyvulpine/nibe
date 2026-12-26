@@ -88,6 +88,21 @@ fn test_tile_solve_scratch(ctx: WorkgroupContext) -> vec3<bool> {
     let after = scratch_acquire(1u, ctx);
     if !allocation_ok(before) || !allocation_ok(a) || !allocation_ok(between) || !allocation_ok(b)
         || !allocation_ok(after) {
+        if allocation_ok(after) {
+            scratch_release(after, ctx);
+        }
+        if allocation_ok(b) {
+            scratch_release(b, ctx);
+        }
+        if allocation_ok(between) {
+            scratch_release(between, ctx);
+        }
+        if allocation_ok(a) {
+            scratch_release(a, ctx);
+        }
+        if allocation_ok(before) {
+            scratch_release(before, ctx);
+        }
         return vec3(false);
     }
 
@@ -109,9 +124,13 @@ fn test_tile_solve_scratch(ctx: WorkgroupContext) -> vec3<bool> {
     tile_solve_upper(a, b, 3u, 2u, ctx);
     let third = check_tiles(&scratch, upper, solution);
 
-    let released =
-        scratch_release(after, ctx) & scratch_release(b, ctx) & scratch_release(between, ctx)
-        & scratch_release(a, ctx) & scratch_release(before, ctx);
+    var released = true;
+    released = scratch_release(after, ctx) && released;
+    released = scratch_release(b, ctx) && released;
+    released = scratch_release(between, ctx) && released;
+    released = scratch_release(a, ctx) && released;
+    released = scratch_release(before, ctx) && released;
+
     return vec3(first, second, third && released);
 }
 

@@ -3480,6 +3480,372 @@ public fn histogram_read(pool: ptr<workgroup, array<atomic<u32>, ATOMIC_SCRATCH_
 
 </div>
 
+## Module `collectives/raw/tile_cholesky`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_cholesky.wesl" title="View shaders/collectives/raw/tile_cholesky.wesl on GitHub">Source</a></p>
+
+Factor a symmetric tile in a caller-owned workgroup array.
+For example, with `var<workgroup> pool: array<u32, SCRATCH_SIZE>`
+and at least five words, reserve words 1 through 4 for this tile.
+
+```wesl
+let region = Allocation(1u, 4u);
+if ctx.index == 0u {
+    pool[1] = bitcast<u32>(4.0);
+    pool[3] = bitcast<u32>(2.0);
+    pool[4] = bitcast<u32>(10.0);
+}
+if tile_cholesky(&pool, region, 2u, ctx) {
+    let last_diagonal = bitcast<f32>(pool[4]); // Approximately 3.
+}
+```
+
+<div id="collectives-raw-tile_cholesky--fn-tile_cholesky"></div>
+
+### tile_cholesky
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_cholesky.wesl#L47" title="View the first implementation of tile_cholesky on GitHub">Source</a></p>
+
+Replaces the lower triangle of a symmetric positive definite matrix
+with the lower factor $`L`$ of $`A = LL^T`$ with positive diagonal.
+Only the lower triangle, including the diagonal, supplies input.
+The strict upper triangle is neither read nor written.
+
+Borrow an exclusive live `region` in `pool` with positive order `n`,
+`n * n <= region.length <= SCRATCH_SIZE` and
+`region.first <= SCRATCH_SIZE - region.length` without overflow.
+Store each `f32` as a bitcast word at `region.first + row * n + column`.
+No additional scratch is needed. Entry and exit barriers synchronize
+prior writes and subsequent reads or reuse, including on failure.
+
+Returns a workgroup-uniform `true` on success. At the first nonpositive
+computed pivot, returns `false` without its index. Earlier columns contain the factor so
+far. The remaining lower triangle holds the residual after subtracting
+their outer products in increasing column order, including the failed pivot.
+
+The lower triangle may describe any finite symmetric matrix. Intermediates
+must stay finite and computed pivots must be normal or zero. Near singularity,
+`f32` cancellation can spoil accuracy or change the pivot sign.
+
+Compute only. Every lane calls in the same order in uniform control flow
+with the same pool and compiler-uniform `region` and `n` (e.g. constants,
+uniform data or `workgroupUniformLoad` results). Pass `ctx` unchanged.
+Any configured workgroup size works. Requires `unrestricted_pointer_parameters`.
+
+<div class="nibe-variants" data-family="tile_cholesky" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::raw::tile_cholesky::tile_cholesky">
+
+#### `nibe_gpu::collectives::raw::tile_cholesky::tile_cholesky`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_cholesky.wesl#L47" title="View tile_cholesky on GitHub">Source</a></p>
+
+```wgsl
+@must_use
+public fn tile_cholesky(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, region: Allocation, n: u32, ctx: WorkgroupContext) -> bool
+```
+
+</div>
+
+</div>
+
+## Module `collectives/raw/tile_fft`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_fft.wesl" title="View shaders/collectives/raw/tile_fft.wesl on GitHub">Source</a></p>
+
+Transform a complex tile in place in a caller's workgroup array.
+Both transforms require WGSL's `unrestricted_pointer_parameters` feature.
+
+For example, after filling two 32-word regions in a pool with at least
+64 words, remove the mean of a 4 × 8 tile by clearing its DC bin.
+
+```wesl
+import workgroup::arena::Allocation;
+import workgroup::scratch::SCRATCH_SIZE;
+import workgroup::context::WorkgroupContext;
+import nibe_gpu::collectives::raw::tile_fft::{tile_fft, inverse_tile_fft};
+
+var<workgroup> pool: array<u32, SCRATCH_SIZE>;
+
+fn remove_mean(ctx: WorkgroupContext) {
+    let re = Allocation(0u, 32u);
+    let im = Allocation(32u, 32u);
+    tile_fft(&pool, re, im, 4u, 8u, ctx);
+    if ctx.index == 0u {
+        pool[0] = 0u;
+        pool[32] = 0u;
+    }
+    inverse_tile_fft(&pool, re, im, 4u, 8u, ctx);
+}
+```
+
+<div id="collectives-raw-tile_fft--fn-inverse_tile_fft"></div>
+
+### inverse_tile_fft
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_fft.wesl#L71" title="View the first implementation of inverse_tile_fft on GitHub">Source</a></p>
+
+Replaces the frequency planes in `pool` with complex samples. Uses
+the positive exponent and divides by `rows * columns`. The shape,
+layout, ownership, participation, barriers and rounding rules of
+[`tile_fft`](collectives.md#collectives-raw-tile_fft--fn-tile_fft) apply, with rounding error scaled by the same divisor.
+
+<div class="nibe-variants" data-family="inverse_tile_fft" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::raw::tile_fft::inverse_tile_fft">
+
+#### `nibe_gpu::collectives::raw::tile_fft::inverse_tile_fft`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_fft.wesl#L71" title="View inverse_tile_fft on GitHub">Source</a></p>
+
+```wgsl
+public fn inverse_tile_fft(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, real: Allocation, imag: Allocation, rows: u32, columns: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+<div id="collectives-raw-tile_fft--fn-tile_fft"></div>
+
+### tile_fft
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_fft.wesl#L56" title="View the first implementation of tile_fft on GitHub">Source</a></p>
+
+Replaces the real and imaginary planes in `pool` with their unscaled
+2D Fourier transform. Input at `(r, c)` contributes to bin `(u, v)`
+with phase $`-2\pi(ru/\mathrm{rows} + cv/\mathrm{columns})`$ radians.
+Both axes start at frequency zero and wrap in increasing index order.
+
+Use positive powers of two for `rows` and `columns`. A length of one
+leaves that axis unchanged. Reserve two live, disjoint regions in
+`pool`, one per plane. Each must satisfy `rows * columns <= region.length`,
+`region.length <= SCRATCH_SIZE` and `region.first <= SCRATCH_SIZE - region.length`
+in mathematical integers. Initialize each component as a bitcast `f32`
+at word `region.first + r * columns + c`. Output uses the same layout.
+The call borrows only those words and allocates and releases nothing.
+
+Compute stage only. All lanes of any workgroup size must call in
+uniform control flow with identical arguments except for the unchanged
+entry-point context. Dimensions must be compiler-uniform across the
+workgroup, for example constants, uniform buffer values or results of
+`workgroupUniformLoad`. Barriers on entry and exit publish prior writes
+and let any lane read or reuse the planes immediately on return.
+
+Expect `f32` rounding from each radix-2 stage and its rotations. Error
+grows with the number of stages and the sum of input magnitudes.
+Cancellation can leave little relative accuracy in small components.
+
+<div class="nibe-variants" data-family="tile_fft" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::raw::tile_fft::tile_fft">
+
+#### `nibe_gpu::collectives::raw::tile_fft::tile_fft`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_fft.wesl#L56" title="View tile_fft on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_fft(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, real: Allocation, imag: Allocation, rows: u32, columns: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+## Module `collectives/raw/tile_multiply`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_multiply.wesl" title="View shaders/collectives/raw/tile_multiply.wesl on GitHub">Source</a></p>
+
+Multiply dense matrices in a caller-owned workgroup array.
+
+With at least five words in `pool`, multiply a row by a column.
+Every lane can read the result, 11.
+
+```wesl
+import nibe_gpu::collectives::raw::tile_multiply::tile_multiply;
+import workgroup::arena::Allocation;
+import workgroup::context::WorkgroupContext;
+import workgroup::scratch::SCRATCH_SIZE;
+
+var<workgroup> pool: array<u32, SCRATCH_SIZE>;
+
+fn example(ctx: WorkgroupContext) -> f32 {
+    if ctx.index == 0u {
+        pool[0] = bitcast<u32>(1.0);
+        pool[1] = bitcast<u32>(2.0);
+        pool[2] = bitcast<u32>(3.0);
+        pool[3] = bitcast<u32>(4.0);
+    }
+    tile_multiply(&pool, Allocation(0u, 2u), Allocation(2u, 2u),
+                  Allocation(4u, 1u), 1u, 2u, 1u, ctx);
+    return bitcast<f32>(pool[4]);
+}
+```
+
+<div id="collectives-raw-tile_multiply--fn-tile_multiply"></div>
+
+### tile_multiply
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_multiply.wesl#L51" title="View the first implementation of tile_multiply on GitHub">Source</a></p>
+
+Overwrites `c` (m × n) with the product of `a` (m × k) and `b` (k × n).
+Both inputs are preserved.
+
+Compute-stage workgroup collective for any workgroup size. All lanes call
+in uniform control flow with the same pool, regions and positive dimensions.
+Pass the entry point’s `ctx` unchanged. Requires `unrestricted_pointer_parameters`.
+
+Borrow three disjoint live regions of `pool` with at least `m * k`, `k * n`
+and `m * n` words respectively. Each length must fit in `SCRATCH_SIZE`
+with `first <= SCRATCH_SIZE - length`. Store each row-major `f32` as a
+bitcast `u32` at `first + row * columns + column`, without padding.
+Initialize both inputs before calling. Entry and exit barriers publish
+prior writes and let all lanes read or reuse the tiles on return.
+The caller retains ownership. No additional scratch is needed.
+
+In source order, each `f32` dot product traverses the inner index from
+zero through `k - 1`. Reassociation and multiply-add contraction can
+affect rounding. Products and partial sums must stay finite.
+Cancellation can cause large relative error.
+
+<div class="nibe-variants" data-family="tile_multiply" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::raw::tile_multiply::tile_multiply">
+
+#### `nibe_gpu::collectives::raw::tile_multiply::tile_multiply`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_multiply.wesl#L51" title="View tile_multiply on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_multiply(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, a: Allocation, b: Allocation, c: Allocation, m: u32, k: u32, n: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+## Module `collectives/raw/tile_solve`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_solve.wesl" title="View shaders/collectives/raw/tile_solve.wesl on GitHub">Source</a></p>
+
+Solve triangular systems with one or more right-hand sides in a caller's
+workgroup array. For a lower factor `l`, solve $`L L^T X = B`$ in place
+with two calls on the same initialized regions.
+
+```wesl
+tile_solve_lower(&pool, l, b, n, r, ctx);
+tile_solve_lower_transpose(&pool, l, b, n, r, ctx);
+```
+
+
+<h3 id="collectives-raw-tile_solve-shared-contract">Shared contract</h3>
+
+
+Compute stage only. Requires `unrestricted_pointer_parameters`.
+Every lane of any workgroup size calls in the same
+order in uniform control flow with its entry-point `ctx`. Pass the same
+pool and workgroup-uniform regions and dimensions. Use constants, uniform
+buffers or `workgroupUniformLoad` for dimensions.
+
+For positive `n` and `r`, borrow disjoint live regions in `pool` for the
+`n × n` factor `a` and `n × r` right-hand sides `b`. They need at least
+`n * n` and `n * r` words respectively. Products must fit in `u32`, with
+`length <= SCRATCH_SIZE` and `first <= SCRATCH_SIZE - length` for each.
+Store each `f32` as one bitcast `u32` at `first + row * columns + column`.
+Initialize the specified triangle including the diagonal and all of `b`.
+The other triangle is ignored. The factor stays unchanged.
+
+Entry and exit barriers order prior writes and make the solution visible
+to every lane before either region can be reused. No extra scratch is
+needed and both allocations remain with the caller.
+
+The named triangle and all right-hand sides must satisfy the library-wide
+`f32` input limits. Diagonal magnitudes must be in the range `2^-60` to `2^60`,
+excluding zero and subnormal divisors.
+Products, residuals and quotients must stay finite and normal or
+zero in `f32`. Each step divides the pivot row
+then subtracts its contribution from unsolved rows. Expect rounding error
+to grow with cancellation and ill-conditioning. No singularity check or
+fixed relative error bound is provided.
+
+<div id="collectives-raw-tile_solve--fn-tile_solve_lower"></div>
+
+### tile_solve_lower
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_solve.wesl#L84" title="View the first implementation of tile_solve_lower on GitHub">Source</a></p>
+
+Overwrites `b` with the solution using the lower triangle
+of `a`, processing rows from first to last. The module's shared contract
+applies. This collective borrows `n * n + n * r` words in `pool`.
+
+<div class="nibe-variants" data-family="tile_solve_lower" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::raw::tile_solve::tile_solve_lower">
+
+#### `nibe_gpu::collectives::raw::tile_solve::tile_solve_lower`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_solve.wesl#L84" title="View tile_solve_lower on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_solve_lower(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, a: Allocation, b: Allocation, n: u32, r: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+<div id="collectives-raw-tile_solve--fn-tile_solve_lower_transpose"></div>
+
+### tile_solve_lower_transpose
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_solve.wesl#L112" title="View the first implementation of tile_solve_lower_transpose on GitHub">Source</a></p>
+
+Overwrites `b` with the solution using the transpose of the lower triangle
+of `a`, processing rows from last to first. The module's shared contract
+applies. This collective borrows `n * n + n * r` words in `pool`.
+
+<div class="nibe-variants" data-family="tile_solve_lower_transpose" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::raw::tile_solve::tile_solve_lower_transpose">
+
+#### `nibe_gpu::collectives::raw::tile_solve::tile_solve_lower_transpose`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_solve.wesl#L112" title="View tile_solve_lower_transpose on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_solve_lower_transpose(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, a: Allocation, b: Allocation, n: u32, r: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+<div id="collectives-raw-tile_solve--fn-tile_solve_upper"></div>
+
+### tile_solve_upper
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_solve.wesl#L98" title="View the first implementation of tile_solve_upper on GitHub">Source</a></p>
+
+Overwrites `b` with the solution using the upper triangle
+of `a`, processing rows from last to first. The module's shared contract
+applies. This collective borrows `n * n + n * r` words in `pool`.
+
+<div class="nibe-variants" data-family="tile_solve_upper" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::raw::tile_solve::tile_solve_upper">
+
+#### `nibe_gpu::collectives::raw::tile_solve::tile_solve_upper`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile_solve.wesl#L98" title="View tile_solve_upper on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_solve_upper(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, a: Allocation, b: Allocation, n: u32, r: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
 ## Module `collectives/reduce`
 
 <p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/reduce.wesl" title="View shaders/collectives/reduce.wesl on GitHub">Source</a></p>
@@ -10379,6 +10745,316 @@ segment. Discard the result if `scratch_max_missing(ctx)` is nonzero.
 
 ```wgsl
 public fn sort_segment(src: ptr<storage, array<u32>, read_write>, src_first: u32, dst: ptr<storage, array<u32>, read_write>, dst_first: u32, length: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+## Module `collectives/tile_cholesky`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_cholesky.wesl" title="View shaders/collectives/tile_cholesky.wesl on GitHub">Source</a></p>
+
+Factor a symmetric tile in ordinary workgroup scratch.
+
+```wesl
+let a = scratch_acquire(4u, ctx);
+if allocation_ok(a) {
+    if ctx.index == 0u {
+        scratch[a.first] = bitcast<u32>(4.0);
+        scratch[a.first + 2u] = bitcast<u32>(2.0);
+        scratch[a.first + 3u] = bitcast<u32>(10.0);
+    }
+    if tile_cholesky(a, 2u, ctx) {
+        let last_diagonal = bitcast<f32>(scratch[a.first + 3u]); // Approximately 3.
+    }
+    scratch_release(a, ctx);
+}
+```
+
+<div id="collectives-tile_cholesky--fn-tile_cholesky"></div>
+
+### tile_cholesky
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_cholesky.wesl#L46" title="View the first implementation of tile_cholesky on GitHub">Source</a></p>
+
+Factors a symmetric positive definite matrix in place as $`A = LL^T`$.
+Reads and replaces only the lower triangle, including the diagonal,
+with the lower factor of positive diagonal. The strict upper triangle stays untouched.
+
+Borrow an exclusive live `scratch` allocation of at least `n * n` words
+for positive `n` without overflow. Store each `f32` as a bitcast word
+at `region.first + row * n + column`. No extra scratch is needed.
+Entry and exit barriers protect prior writes and subsequent reads or reuse.
+
+Returns workgroup-uniform success. On the first nonpositive computed pivot,
+returns `false` without its index, leaving completed columns and the remaining
+lower residual after subtracting their outer products in increasing order.
+
+The lower triangle may describe any finite symmetric matrix. Intermediates
+must stay finite and computed pivots must be normal or zero.
+Near singularity, `f32` cancellation can change success
+or degrade accuracy. See [the raw operation](collectives.md#collectives-raw-tile_cholesky--fn-tile_cholesky).
+
+Compute only, any configured workgroup size. All lanes call in the same
+order in uniform control flow with unchanged `ctx` and compiler-uniform
+`region` and `n`, such as an allocation from `scratch_acquire` and a constant.
+Requires `unrestricted_pointer_parameters`.
+
+<div class="nibe-variants" data-family="tile_cholesky" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::tile_cholesky::tile_cholesky">
+
+#### `nibe_gpu::collectives::tile_cholesky::tile_cholesky`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_cholesky.wesl#L46" title="View tile_cholesky on GitHub">Source</a></p>
+
+```wgsl
+@must_use
+public fn tile_cholesky(region: Allocation, n: u32, ctx: WorkgroupContext) -> bool
+```
+
+</div>
+
+</div>
+
+## Module `collectives/tile_fft`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_fft.wesl" title="View shaders/collectives/tile_fft.wesl on GitHub">Source</a></p>
+
+Transform a complex tile in place in ordinary workgroup scratch.
+Both transforms require WGSL's `unrestricted_pointer_parameters` feature.
+
+With two initialized 32-word allocations, use
+`tile_fft(real, imag, 4u, 8u, ctx)` for a 4 × 8 spectrum.
+See the [raw example](collectives.md#module-collectivesrawtile_fft)
+for how to remove the mean before transforming back.
+
+<div id="collectives-tile_fft--fn-inverse_tile_fft"></div>
+
+### inverse_tile_fft
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_fft.wesl#L45" title="View the first implementation of inverse_tile_fft on GitHub">Source</a></p>
+
+Replaces two frequency planes in `scratch` with complex samples,
+using a positive exponent and dividing by `rows * columns`.
+The shape, layout, scratch, participation and barrier requirements
+of [`tile_fft`](collectives.md#collectives-tile_fft--fn-tile_fft) apply. See the
+[raw inverse](collectives.md#collectives-raw-tile_fft--fn-inverse_tile_fft)
+for rounding.
+
+<div class="nibe-variants" data-family="inverse_tile_fft" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::tile_fft::inverse_tile_fft">
+
+#### `nibe_gpu::collectives::tile_fft::inverse_tile_fft`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_fft.wesl#L45" title="View inverse_tile_fft on GitHub">Source</a></p>
+
+```wgsl
+public fn inverse_tile_fft(real: Allocation, imag: Allocation, rows: u32, columns: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+<div id="collectives-tile_fft--fn-tile_fft"></div>
+
+### tile_fft
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_fft.wesl#L29" title="View the first implementation of tile_fft on GitHub">Source</a></p>
+
+Replaces two row-major `f32` planes in `scratch` with their unscaled
+negative-exponent 2D Fourier transform. Use positive powers of two
+for both dimensions. Supply disjoint live allocations of at least
+`rows * columns` words each, with each component bitcast to `u32`
+at `region.first + row * columns + column`. No extra space is needed.
+The caller keeps both allocations.
+
+Compute stage only. All lanes call in uniform control flow with the
+same regions and compiler-uniform dimensions. Pass `ctx` unchanged.
+See the [raw transform](collectives.md#collectives-raw-tile_fft--fn-tile_fft)
+for frequency order, entry and exit barriers and rounding.
+
+<div class="nibe-variants" data-family="tile_fft" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::tile_fft::tile_fft">
+
+#### `nibe_gpu::collectives::tile_fft::tile_fft`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_fft.wesl#L29" title="View tile_fft on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_fft(real: Allocation, imag: Allocation, rows: u32, columns: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+## Module `collectives/tile_multiply`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_multiply.wesl" title="View shaders/collectives/tile_multiply.wesl on GitHub">Source</a></p>
+
+Multiply dense matrices in ordinary workgroup scratch.
+
+Given live tiles for two rows of three values and a three-element
+column, each lane can read the second output after the call.
+
+```wesl
+tile_multiply(a, b, c, 2u, 3u, 1u, ctx);
+let second = bitcast<f32>(scratch[c.first + 1u]);
+```
+
+<div id="collectives-tile_multiply--fn-tile_multiply"></div>
+
+### tile_multiply
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_multiply.wesl#L36" title="View the first implementation of tile_multiply on GitHub">Source</a></p>
+
+Overwrites `c` (m × n) with the product of `a` (m × k) and `b` (k × n).
+Both inputs are preserved.
+
+Compute-stage workgroup collective for any workgroup size. All lanes call
+in uniform control flow with the same regions and positive dimensions.
+Pass the entry point’s `ctx` unchanged. Requires `unrestricted_pointer_parameters`.
+
+Borrow disjoint live `scratch` regions of at least `m * k`, `k * n` and
+`m * n` words respectively. Store each `f32` as a bitcast `u32` at
+`first + row * columns + column`. Initialize both inputs before calling.
+Entry and exit barriers publish prior writes and let all lanes read or
+reuse the tiles on return. The caller retains ownership. No additional
+scratch is needed.
+
+In source order, each `f32` dot product traverses the inner index from
+zero through `k - 1`. Reassociation and multiply-add contraction can
+affect rounding. Products and partial sums must stay finite.
+Cancellation can cause large relative error.
+For caller-owned arrays see [the raw version](collectives.md#collectives-raw-tile_multiply--fn-tile_multiply).
+
+<div class="nibe-variants" data-family="tile_multiply" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::tile_multiply::tile_multiply">
+
+#### `nibe_gpu::collectives::tile_multiply::tile_multiply`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_multiply.wesl#L36" title="View tile_multiply on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_multiply(a: Allocation, b: Allocation, c: Allocation, m: u32, k: u32, n: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+## Module `collectives/tile_solve`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_solve.wesl" title="View shaders/collectives/tile_solve.wesl on GitHub">Source</a></p>
+
+Solve triangular systems in ordinary workgroup scratch. Given a lower
+factor `l` and right-hand sides `b`, solve $`L L^T X = B`$ without
+repacking the factor.
+
+```wesl
+tile_solve_lower(l, b, n, r, ctx);
+tile_solve_lower_transpose(l, b, n, r, ctx);
+```
+
+For positive `n` and `r`, pass live disjoint allocations in `scratch`
+holding a row-major `n × n` factor and `n × r` right-hand sides. Store
+each `f32` as a bitcast `u32` at `first + row * columns + column`.
+Only the named triangle is read.
+
+The named triangle and all right-hand sides must satisfy the library-wide
+`f32` input limits. Diagonal magnitudes must be in the range `2^-60` to `2^60`,
+excluding zero and subnormal divisors.
+Intermediates must stay finite and normal or zero. Ill-conditioned
+systems can amplify rounding error.
+
+Requires `unrestricted_pointer_parameters`.
+Every compute invocation calls in uniform control flow in the same order
+with uniform regions and dimensions and its own entry-point `ctx`.
+Entry and exit barriers synchronize writes and publish results to all
+lanes. Both allocations remain live and no extra scratch is needed.
+The raw functions give the full numerical and storage requirements.
+
+<div id="collectives-tile_solve--fn-tile_solve_lower"></div>
+
+### tile_solve_lower
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_solve.wesl#L42" title="View the first implementation of tile_solve_lower on GitHub">Source</a></p>
+
+Overwrites `b` with the solution using the lower triangle
+of `a`, processing rows from first to last. Equivalent to
+[the raw collective](collectives.md#collectives-raw-tile_solve--fn-tile_solve_lower)
+with `&scratch`, borrowing `n * n + n * r` ordinary words.
+
+<div class="nibe-variants" data-family="tile_solve_lower" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::tile_solve::tile_solve_lower">
+
+#### `nibe_gpu::collectives::tile_solve::tile_solve_lower`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_solve.wesl#L42" title="View tile_solve_lower on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_solve_lower(a: Allocation, b: Allocation, n: u32, r: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+<div id="collectives-tile_solve--fn-tile_solve_lower_transpose"></div>
+
+### tile_solve_lower_transpose
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_solve.wesl#L58" title="View the first implementation of tile_solve_lower_transpose on GitHub">Source</a></p>
+
+Overwrites `b` with the solution using the transpose of the lower triangle
+of `a`, processing rows from last to first. Equivalent to
+[the raw collective](collectives.md#collectives-raw-tile_solve--fn-tile_solve_lower_transpose)
+with `&scratch`, borrowing `n * n + n * r` ordinary words.
+
+<div class="nibe-variants" data-family="tile_solve_lower_transpose" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::tile_solve::tile_solve_lower_transpose">
+
+#### `nibe_gpu::collectives::tile_solve::tile_solve_lower_transpose`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_solve.wesl#L58" title="View tile_solve_lower_transpose on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_solve_lower_transpose(a: Allocation, b: Allocation, n: u32, r: u32, ctx: WorkgroupContext)
+```
+
+</div>
+
+</div>
+
+<div id="collectives-tile_solve--fn-tile_solve_upper"></div>
+
+### tile_solve_upper
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_solve.wesl#L50" title="View the first implementation of tile_solve_upper on GitHub">Source</a></p>
+
+Overwrites `b` with the solution using the upper triangle
+of `a`, processing rows from last to first. Equivalent to
+[the raw collective](collectives.md#collectives-raw-tile_solve--fn-tile_solve_upper)
+with `&scratch`, borrowing `n * n + n * r` ordinary words.
+
+<div class="nibe-variants" data-family="tile_solve_upper" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::collectives::tile_solve::tile_solve_upper">
+
+#### `nibe_gpu::collectives::tile_solve::tile_solve_upper`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile_solve.wesl#L50" title="View tile_solve_upper on GitHub">Source</a></p>
+
+```wgsl
+public fn tile_solve_upper(a: Allocation, b: Allocation, n: u32, r: u32, ctx: WorkgroupContext)
 ```
 
 </div>

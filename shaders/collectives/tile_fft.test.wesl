@@ -37,8 +37,23 @@ fn test_tile_fft_rectangle(ctx: WorkgroupContext) -> bool {
     let gap = scratch_acquire(1u, ctx);
     let im = scratch_acquire(32u, ctx);
     let after = scratch_acquire(1u, ctx);
-    if !allocation_ok(before) || !allocation_ok(gap) || !allocation_ok(after) || !allocation_ok(re)
-        || !allocation_ok(im) {
+    if !allocation_ok(before) || !allocation_ok(re) || !allocation_ok(gap) || !allocation_ok(im)
+        || !allocation_ok(after) {
+        if allocation_ok(after) {
+            scratch_release(after, ctx);
+        }
+        if allocation_ok(im) {
+            scratch_release(im, ctx);
+        }
+        if allocation_ok(gap) {
+            scratch_release(gap, ctx);
+        }
+        if allocation_ok(re) {
+            scratch_release(re, ctx);
+        }
+        if allocation_ok(before) {
+            scratch_release(before, ctx);
+        }
         return false;
     }
 
@@ -73,15 +88,14 @@ fn test_tile_fft_rectangle(ctx: WorkgroupContext) -> bool {
     }
     ok = ok && scratch[0] == 101u && scratch[33] == 102u && scratch[66] == 103u;
 
-    ok = scratch_release(after, ctx) && ok;
+    var released = true;
+    released = scratch_release(after, ctx) && released;
+    released = scratch_release(im, ctx) && released;
+    released = scratch_release(gap, ctx) && released;
+    released = scratch_release(re, ctx) && released;
+    released = scratch_release(before, ctx) && released;
 
-    ok = scratch_release(im, ctx) && ok;
-
-    ok = scratch_release(gap, ctx) && ok;
-
-    ok = scratch_release(re, ctx) && ok;
-
-    ok = scratch_release(before, ctx) && ok;
+    ok = ok && released;
 
     return ok;
 }

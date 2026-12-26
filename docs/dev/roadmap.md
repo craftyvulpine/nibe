@@ -194,11 +194,13 @@ See the [implementation plan for grid windows and convolution](ideas/grid-window
 - [x] Add [one-dimensional convolution with long kernels](../lib/signal.md#module-signalfft_convolution)
   through Fourier transforms within one workgroup.
 - [ ] Add device-wide Fourier transforms.
-- [ ] Add **workgroup tile linear algebra** using shared workgroup arenas:
-  tile loads and stores, matrix multiply, Cholesky and triangular solves.
-  Define tile shapes and scratch requirements in the function contracts.
-- [ ] Add a workgroup tile FFT that shares its scratch layout with the
-  matrix multiply.
+- [x] Add [matrix multiplication](../lib/collectives.md#module-collectivestile_multiply),
+  [Cholesky factorization](../lib/collectives.md#module-collectivestile_cholesky) and
+  [triangular solves](../lib/collectives.md#module-collectivestile_solve)
+  on [workgroup tiles](../workgroup.md#workgroup-tiles).
+- [ ] Add tile loads and stores for the same workgroup layout.
+- [x] Add a [workgroup tile FFT](../lib/collectives.md#module-collectivestile_fft)
+  that shares its scratch layout with matrix multiplication.
 - [x] Add [sparse matrix–vector products](../lib/linalg.md#module-linalgsparse) over CSR and block-CSR.
 - [ ] Add conjugate-gradient and Jacobi solvers built from device-wide reductions.
 - [x] Add **dual numbers** in [`math::dual`](../lib/math.md#module-mathdual): arithmetic that carries exact

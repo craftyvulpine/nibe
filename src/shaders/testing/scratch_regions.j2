@@ -1,0 +1,23 @@
+{# Acquire (name, word count) pairs in uniform control flow using each lane's ctx.
+   On failure release every successful claim before returning the test's
+   failure value. On success call release_regions after the final reads. #}
+{% macro acquire_regions(regions, failure="false") %}
+    {%- for name, words in regions %}
+    let {{ name }} = scratch_acquire({{ words }}u, ctx);
+    {%- endfor %}
+    if {% for name, words in regions %}{{ " || " if not loop.first }}!allocation_ok({{ name }}){% endfor %} {
+        {%- for name, words in regions | reverse %}
+        if allocation_ok({{ name }}) { scratch_release({{ name }}, ctx); }
+        {%- endfor %}
+        return {{ failure }};
+    }
+{% endmacro %}
+
+{# The release call comes first so a failed check never skips a collective.
+   Include the resulting boolean `released` in the test result. #}
+{% macro release_regions(regions) %}
+    var released = true;
+    {%- for name, words in regions | reverse %}
+    released = scratch_release({{ name }}, ctx) && released;
+    {%- endfor %}
+{% endmacro %}

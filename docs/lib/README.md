@@ -5,7 +5,7 @@
 | [Animation](animation.md) | Easing curves and analytic damped springs. |
 | [Bits](bits.md) | Bit manipulation, masks, packing, alignment, and interleaving. |
 | [Collections](collections.md) | Bitsets, bit-packed and sparse arrays, brick grids, queues, hash maps and sets, ID counters, sorted searches and CSR structures. |
-| [Collectives](collectives.md) | Workgroup reductions, scans, votes, broadcasts, sorting, histograms, compaction, and complex and real Fourier transforms. |
+| [Collectives](collectives.md) | Workgroup reductions, scans, votes, broadcasts, sorting, histograms, compaction, tile linear algebra, and one- and two-dimensional Fourier transforms. |
 | [Colour](colour.md) | sRGB transfer curves, luminance, HSL, HSV, Oklab and OKLCh, hue rotation, blend modes, compositing, tone mapping, and colour palettes. |
 | [Device](device.md) | Scans, reductions, sorting, histograms, compaction and weight-capped runs across workgroups. |
 | [Curve](curve.md) | Bézier, Hermite, Catmull–Rom, and B-spline curves, arc lengths, curvature, bounding boxes, closest points, and parametric surfaces. |
