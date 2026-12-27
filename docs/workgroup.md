@@ -129,6 +129,7 @@ words. The operations below borrow the tiles without allocating extra space.
 
 | Operation | Required shapes | Result |
 | --- | --- | --- |
+| [Load or store](#loading-and-storing-tiles) | Any tile | Copy a full tile or a rectangle between the tile and a storage buffer. |
 | [Multiply](lib/collectives.md#module-collectivestile_multiply) | `m × k`, `k × n`, `m × n` | The product replaces the third tile. |
 | [Cholesky](lib/collectives.md#module-collectivestile_cholesky) | `n × n` | The lower factor replaces the lower triangle. |
 | [Triangular solve](lib/collectives.md#module-collectivestile_solve) | `n × n`, `n × r` | The solutions replace the `r` right-hand sides. |
@@ -136,12 +137,50 @@ words. The operations below borrow the tiles without allocating extra space.
 
 Use distinct, live tiles. The operations assume their shapes match the
 table and do not check them. All lanes call `tile_create`, `tile_destroy`
-and the math operations in uniform control flow with the same handles and
+and the operations above in uniform control flow with the same handles and
 compiler-uniform dimensions. Pass the entry point's `ctx` unchanged.
-The math operations synchronize workgroup memory on entry
+The operations in the table synchronize workgroup memory on entry
 and exit. Each lane can call `tile_read` and `tile_write` independently.
 Between element accesses by different lanes to the same location, use
 `workgroupBarrier()` if either access writes.
+
+### Loading and storing tiles
+
+Use [`tile_load`](lib/collectives.md#collectives-tile--fn-tile_load) to copy
+from a read-only storage buffer into a live tile and
+[`tile_store`](lib/collectives.md#collectives-tile--fn-tile_store) to copy
+back to a writable buffer. Both use the tile's shape. Pass the same arguments
+in every lane except `ctx`. The storage index is
+`first + row * row_stride + column`, measured in `f32` elements.
+The tile stays tightly packed even when the storage rows have gaps.
+
+At the edge of a matrix, pass the number of valid rows and columns to
+[`tile_load_partial`](lib/collectives.md#collectives-tile--fn-tile_load_partial)
+and [`tile_store_partial`](lib/collectives.md#collectives-tile--fn-tile_store_partial).
+For example, suppose only five rows and three columns remain for an
+8 × 8 tile. The rows in each buffer start 64 elements apart.
+
+```wesl
+tile_load_partial(tile, &input, first, 64u, 5u, 3u, 0.0, ctx);
+// Compute on all 64 elements, including the zero padding.
+tile_store_partial(tile, &output, first, 64u, 5u, 3u, ctx);
+```
+
+Only the top-left 5 × 3 rectangle reaches the output. Both counts must
+fit the tile. If either is zero, the load fills the entire tile with the
+padding value and the store writes nothing. Transfers never clip the
+rectangle to the buffer. Every copied index must fit in `u32` and lie
+within the buffer. For multiple rows the stride must be at least the
+copied width. For a single row it can be zero.
+
+For a `read_write` input, use [`tile_load_rw`](lib/collectives.md#collectives-tile--fn-tile_load_rw)
+or [`tile_load_partial_rw`](lib/collectives.md#collectives-tile--fn-tile_load_partial_rw).
+Neither changes the input. The calls synchronize workgroup memory only.
+Use `storageBarrier()` between dependent storage accesses by different
+lanes, including before overwriting data other lanes just loaded.
+Use separate dispatches for dependencies across workgroups.
+
+### Solving a linear system
 
 For a symmetric positive definite matrix `a` and right-hand sides `b`,
 solve $`A X = B`$ in place. The factor must meet the
@@ -166,7 +205,8 @@ The success flag is uniform across the workgroup. A nonpositive computed
 pivot leaves a partial factor in `a` and the original right-hand sides in
 `b`. The caller still owns both tiles. The
 [complete compute shader](https://github.com/phayes/nibe/blob/master/tests/shaders/workgroup_tiles.wesl)
-reads the dimensions from a uniform buffer and frees the tiles after the solve.
+reads the dimensions from a uniform buffer, loads both matrices with
+`tile_load`, writes the solution with `tile_store` and frees the tiles.
 It leaves the output untouched if creation or factorization fails. To
 distinguish a fresh solution from stale output on the host, have one lane
 write a success flag to a storage buffer on every run. Only pool exhaustion
@@ -179,21 +219,36 @@ For an existing workgroup array, use
 and pass a pointer to your `array<u32, SCRATCH_SIZE>` before the tile
 descriptors to the matching `collectives::raw` operations. Each `f32`
 occupies one word at `first + row * columns + column`, with no row padding.
-For example, two 4 × 8 planes fit in 64 words.
+
+The [raw transfers](lib/collectives.md#collectives-raw-tile--fn-tile_load)
+take the same arguments as the default transfers with `&pool` before the raw tile.
+The tile's `first` selects a word in the pool. The transfer's `first`
+selects an element in the storage buffer.
+
+For example, dispatch one workgroup to transform two 4 × 8 planes in place.
+The real and imaginary planes each take 32 consecutive elements in
+`samples`. Set `SCRATCH_SIZE` to at least 64 words for the pool.
 
 ```wesl
-import nibe_gpu::collectives::raw::tile::RawWorkgroupTile;
+public import workgroup::context::WORKGROUP_SIZE;
+import nibe_gpu::collectives::raw::tile::{RawWorkgroupTile, tile_load_rw, tile_store};
 import nibe_gpu::collectives::raw::tile_fft::tile_fft;
 import workgroup::context::WorkgroupContext;
 import workgroup::scratch::SCRATCH_SIZE;
 
+@group(0) @binding(0) var<storage, read_write> samples: array<f32>;
 var<workgroup> pool: array<u32, SCRATCH_SIZE>;
 
+@compute @workgroup_size(WORKGROUP_SIZE)
 fn spectrum(ctx: WorkgroupContext) {
-    // The caller has already populated both planes in pool.
     let re = RawWorkgroupTile(0u, 4u, 8u);
     let im = RawWorkgroupTile(32u, 4u, 8u);
+    tile_load_rw(&pool, re, &samples, 0u, 8u, ctx);
+    tile_load_rw(&pool, im, &samples, 32u, 8u, ctx);
     tile_fft(&pool, re, im, ctx);
+    storageBarrier();
+    tile_store(&pool, re, &samples, 0u, 8u, ctx);
+    tile_store(&pool, im, &samples, 32u, 8u, ctx);
 }
 ```
 

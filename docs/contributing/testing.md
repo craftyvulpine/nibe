@@ -333,12 +333,14 @@ fn test_read_after_fill(lane: u32) -> bool {
 }
 ```
 
-- Buffers hold runtime-sized arrays of `u32`, `atomic<u32>`, `vec2u` or
-  `vec4u`. Count 32-bit words even for vectors. A `vec2u` needs two words
-  and a `vec4u` needs four. Each binding and view must contain whole elements.
-  Group 0 belongs to the harness's results.
-- Give each variable its own binding number. Two variables at one binding are
-  rejected; use `@buffer_view` instead.
+- Use runtime-sized arrays with a stride of whole 32-bit words, including
+  any padding. Each binding and view must contain whole elements. An `f32`,
+  `i32`, `u32` or `atomic<u32>` takes one word, a `vec2u` takes two and a
+  `vec4u` takes four. The fill sets the bits of each word. For example,
+  use `0xbf800000u` for `-1.0` in an `array<f32>`.
+- Give each variable its own binding number in group 1. Group 0 belongs
+  to the harness's results. Use `@buffer_view` to share a buffer across
+  bindings.
 - Every buffer variable that the test or one of its setup functions uses needs
   a `@buffer` or `@buffer_view` on that test.
 - One dispatch must not use a buffer through both a read-write and a

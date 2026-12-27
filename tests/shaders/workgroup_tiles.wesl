@@ -1,7 +1,7 @@
 public import workgroup::context::WORKGROUP_SIZE;
 import workgroup::context::WorkgroupContext;
 import nibe_gpu::collectives::tile::{
-    WorkgroupTile, tile_create, tile_destroy, tile_ok, tile_read, tile_write,
+    WorkgroupTile, tile_create, tile_destroy, tile_ok, tile_load, tile_store,
 };
 import nibe_gpu::collectives::tile_cholesky::tile_cholesky;
 import nibe_gpu::collectives::tile_solve::{tile_solve_lower, tile_solve_lower_transpose};
@@ -27,16 +27,10 @@ fn main(ctx: WorkgroupContext) {
     let a = tile_create(n, n, ctx);
     let b = tile_create(n, r, ctx);
     if tile_ok(a) && tile_ok(b) {
-        for (var i = ctx.index; i < n * n; i += WORKGROUP_SIZE) {
-            tile_write(a, i / n, i % n, matrix[i]);
-        }
-        for (var i = ctx.index; i < n * r; i += WORKGROUP_SIZE) {
-            tile_write(b, i / r, i % r, rhs[i]);
-        }
+        tile_load(a, &matrix, 0u, n, ctx);
+        tile_load(b, &rhs, 0u, r, ctx);
         if solve(a, b, ctx) {
-            for (var i = ctx.index; i < n * r; i += WORKGROUP_SIZE) {
-                result[i] = tile_read(b, i / r, i % r);
-            }
+            tile_store(b, &result, 0u, r, ctx);
         }
     }
     if tile_ok(a) { tile_destroy(a, ctx); }

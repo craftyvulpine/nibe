@@ -198,7 +198,8 @@ See the [implementation plan for grid windows and convolution](ideas/grid-window
   [Cholesky factorization](../lib/collectives.md#module-collectivestile_cholesky) and
   [triangular solves](../lib/collectives.md#module-collectivestile_solve)
   on [workgroup tiles](../workgroup.md#workgroup-tiles).
-- [ ] Add tile loads and stores for the same workgroup layout.
+- [x] Add [full and partial tile loads and stores](../workgroup.md#loading-and-storing-tiles)
+  for the same workgroup layout.
 - [x] Add a [workgroup tile FFT](../lib/collectives.md#module-collectivestile_fft)
   that shares its scratch layout with matrix multiplication.
 - [x] Add [sparse matrix–vector products](../lib/linalg.md#module-linalgsparse) over CSR and block-CSR.
