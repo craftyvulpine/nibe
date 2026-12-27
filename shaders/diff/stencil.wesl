@@ -16,6 +16,8 @@
 //!   higher derivatives along one axis.
 //! - [`central_divergence`] and [`central_curl`] estimate the divergence and
 //!   curl of a vector field.
+//! - On a staggered grid, [`face_gradient`] gives the gradient on cell faces
+//!   and [`face_divergence`] gives the divergence at cell centres.
 //!
 //! ### Samples and spacing
 //!

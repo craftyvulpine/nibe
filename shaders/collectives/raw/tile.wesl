@@ -3,23 +3,23 @@
 //! Element access requires `unrestricted_pointer_parameters` and performs
 //! no allocation or synchronization. Keep the region live throughout use.
 //!
-//! For example, with eight words available from the start of `words`,
+//! For example, with eight words available from the start of `pool`,
 //! leave two words free before a two-row tile.
 //!
 //! ```wesl
 //! let tile = RawWorkgroupTile(2u, 2u, 3u);
 //! if ctx.index == 0u {
-//!     tile_write(&words, tile, 1u, 2u, 4.0);
+//!     tile_write(&pool, tile, 1u, 2u, 4.0);
 //! }
 //! workgroupBarrier();
-//! let value = tile_read(&words, tile, 1u, 2u);
+//! let value = tile_read(&pool, tile, 1u, 2u);
 //! ```
 //!
 //! To fill the same tile from two rows of a read-only storage array, use
 //! [`tile_load`]. Here the rows start at elements 1 and 5.
 //!
 //! ```wesl
-//! tile_load(&words, tile, &input, 1u, 4u, ctx);
+//! tile_load(&pool, tile, &input, 1u, 4u, ctx);
 //! ```
 //!
 //! Transfers require `unrestricted_pointer_parameters`.
@@ -47,34 +47,35 @@ public struct RawWorkgroupTile {
     return RawWorkgroupTile(tile.region.first, tile.rows, tile.columns);
 }
 
-/// Reads an initialized element of `tile` in `words`. Invocation-local in
+/// Reads an initialized element of `tile` in `pool`. Invocation-local in
 /// compute shaders. Use `row < tile.rows` and `column < tile.columns`.
 /// Separate the read from other lanes' writes to the same word with a
 /// workgroup barrier.
 @must_use
 public fn tile_read(
-    words: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
+    pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
     tile: RawWorkgroupTile,
     row: u32,
     column: u32,
 ) -> f32 {
-    return bitcast<f32>((*words)[tile.first + row * tile.columns + column]);
+    return bitcast<f32>((*pool)[tile.first + row * tile.columns + column]);
 }
 
-/// Writes an element of `tile` in `words`. Invocation-local in compute shaders.
+/// Writes an element of `tile` in `pool`. Invocation-local in compute shaders.
 /// Use `row < tile.rows` and `column < tile.columns`. Separate the write from
 /// other lanes' accesses to the same word with a workgroup barrier.
 public fn tile_write(
-    words: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
+    pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
     tile: RawWorkgroupTile,
     row: u32,
     column: u32,
     value: f32,
 ) {
-    (*words)[tile.first + row * tile.columns + column] = bitcast<u32>(value);
+    (*pool)[tile.first + row * tile.columns + column] = bitcast<u32>(value);
 }
 
 /// Loads every element of `tile` from `input`. For edges, see [`tile_load_partial`].
+/// For a `read_write` input, use [`tile_load_rw`].
 ///
 /// The storage index is `first + row * row_stride + column` in `f32` elements.
 /// Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -103,6 +104,7 @@ public fn tile_load(
 /// Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
 /// If either count is zero, no storage is accessed and any `first` and
 /// `row_stride` are valid. The whole tile receives `padding`.
+/// For a `read_write` input, use [`tile_load_partial_rw`].
 ///
 /// The storage index is `first + row * row_stride + column` in `f32` elements.
 /// Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -143,7 +145,8 @@ public fn tile_load_partial(
 }
 
 /// Loads every element of `tile` from `input`. For edges, see [`tile_load_partial_rw`].
-/// Leaves the read-write input unchanged.
+/// Reads a `read_write` input without modifying it. For a `read` input,
+/// use [`tile_load`].
 ///
 /// The storage index is `first + row * row_stride + column` in `f32` elements.
 /// Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -172,7 +175,8 @@ public fn tile_load_rw(
 /// Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
 /// If either count is zero, no storage is accessed and any `first` and
 /// `row_stride` are valid. The whole tile receives `padding`.
-/// Leaves the read-write input unchanged.
+/// Reads a `read_write` input without modifying it. For a `read` input,
+/// use [`tile_load_partial`].
 ///
 /// The storage index is `first + row * row_stride + column` in `f32` elements.
 /// Every accessed index must fit in `u32` without overflow and be in bounds.

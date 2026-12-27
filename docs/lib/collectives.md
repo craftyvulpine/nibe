@@ -3488,23 +3488,23 @@ Access a row-major `f32` tile in a caller-owned workgroup array.
 Element access requires `unrestricted_pointer_parameters` and performs
 no allocation or synchronization. Keep the region live throughout use.
 
-For example, with eight words available from the start of `words`,
+For example, with eight words available from the start of `pool`,
 leave two words free before a two-row tile.
 
 ```wesl
 let tile = RawWorkgroupTile(2u, 2u, 3u);
 if ctx.index == 0u {
-    tile_write(&words, tile, 1u, 2u, 4.0);
+    tile_write(&pool, tile, 1u, 2u, 4.0);
 }
 workgroupBarrier();
-let value = tile_read(&words, tile, 1u, 2u);
+let value = tile_read(&pool, tile, 1u, 2u);
 ```
 
 To fill the same tile from two rows of a read-only storage array, use
 [`tile_load`](collectives.md#collectives-raw-tile--fn-tile_load). Here the rows start at elements 1 and 5.
 
 ```wesl
-tile_load(&words, tile, &input, 1u, 4u, ctx);
+tile_load(&pool, tile, &input, 1u, 4u, ctx);
 ```
 
 Transfers require `unrestricted_pointer_parameters`.
@@ -3558,9 +3558,10 @@ Fields:
 
 ### tile_load
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L90" title="View the first implementation of tile_load on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L91" title="View the first implementation of tile_load on GitHub">Source</a></p>
 
 Loads every element of `tile` from `input`. For edges, see [`tile_load_partial`](collectives.md#collectives-raw-tile--fn-tile_load_partial).
+For a `read_write` input, use [`tile_load_rw`](collectives.md#collectives-raw-tile--fn-tile_load_rw).
 
 The storage index is `first + row * row_stride + column` in `f32` elements.
 Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -3580,7 +3581,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::raw::tile::tile_load`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L90" title="View tile_load on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L91" title="View tile_load on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_load(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, input: ptr<storage, array<f32>, read>, first: u32, row_stride: u32, ctx: WorkgroupContext)
@@ -3594,13 +3595,14 @@ public fn tile_load(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWor
 
 ### tile_load_partial
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L118" title="View the first implementation of tile_load_partial on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L120" title="View the first implementation of tile_load_partial on GitHub">Source</a></p>
 
 Loads the top-left `valid_rows × valid_columns` rectangle of `tile`
 from `input` and fills every other element with `padding`.
 Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
 If either count is zero, no storage is accessed and any `first` and
 `row_stride` are valid. The whole tile receives `padding`.
+For a `read_write` input, use [`tile_load_partial_rw`](collectives.md#collectives-raw-tile--fn-tile_load_partial_rw).
 
 The storage index is `first + row * row_stride + column` in `f32` elements.
 Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -3620,7 +3622,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::raw::tile::tile_load_partial`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L118" title="View tile_load_partial on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L120" title="View tile_load_partial on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_load_partial(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, input: ptr<storage, array<f32>, read>, first: u32, row_stride: u32, valid_rows: u32, valid_columns: u32, padding: f32, ctx: WorkgroupContext)
@@ -3634,14 +3636,15 @@ public fn tile_load_partial(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile
 
 ### tile_load_partial_rw
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L188" title="View the first implementation of tile_load_partial_rw on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L192" title="View the first implementation of tile_load_partial_rw on GitHub">Source</a></p>
 
 Loads the top-left `valid_rows × valid_columns` rectangle of `tile`
 from `input` and fills every other element with `padding`.
 Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
 If either count is zero, no storage is accessed and any `first` and
 `row_stride` are valid. The whole tile receives `padding`.
-Leaves the read-write input unchanged.
+Reads a `read_write` input without modifying it. For a `read` input,
+use [`tile_load_partial`](collectives.md#collectives-raw-tile--fn-tile_load_partial).
 
 The storage index is `first + row * row_stride + column` in `f32` elements.
 Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -3661,7 +3664,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::raw::tile::tile_load_partial_rw`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L188" title="View tile_load_partial_rw on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L192" title="View tile_load_partial_rw on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_load_partial_rw(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, input: ptr<storage, array<f32>, read_write>, first: u32, row_stride: u32, valid_rows: u32, valid_columns: u32, padding: f32, ctx: WorkgroupContext)
@@ -3675,10 +3678,11 @@ public fn tile_load_partial_rw(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, t
 
 ### tile_load_rw
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L159" title="View the first implementation of tile_load_rw on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L162" title="View the first implementation of tile_load_rw on GitHub">Source</a></p>
 
 Loads every element of `tile` from `input`. For edges, see [`tile_load_partial_rw`](collectives.md#collectives-raw-tile--fn-tile_load_partial_rw).
-Leaves the read-write input unchanged.
+Reads a `read_write` input without modifying it. For a `read` input,
+use [`tile_load`](collectives.md#collectives-raw-tile--fn-tile_load).
 
 The storage index is `first + row * row_stride + column` in `f32` elements.
 Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -3698,7 +3702,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::raw::tile::tile_load_rw`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L159" title="View tile_load_rw on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L162" title="View tile_load_rw on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_load_rw(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, input: ptr<storage, array<f32>, read_write>, first: u32, row_stride: u32, ctx: WorkgroupContext)
@@ -3714,7 +3718,7 @@ public fn tile_load_rw(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: Raw
 
 <p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L54" title="View the first implementation of tile_read on GitHub">Source</a></p>
 
-Reads an initialized element of `tile` in `words`. Invocation-local in
+Reads an initialized element of `tile` in `pool`. Invocation-local in
 compute shaders. Use `row < tile.rows` and `column < tile.columns`.
 Separate the read from other lanes' writes to the same word with a
 workgroup barrier.
@@ -3729,7 +3733,7 @@ workgroup barrier.
 
 ```wgsl
 @must_use
-public fn tile_read(words: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, row: u32, column: u32) -> f32
+public fn tile_read(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, row: u32, column: u32) -> f32
 ```
 
 </div>
@@ -3740,7 +3744,7 @@ public fn tile_read(words: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWo
 
 ### tile_store
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L229" title="View the first implementation of tile_store on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L233" title="View the first implementation of tile_store on GitHub">Source</a></p>
 
 Stores every element of an initialized `tile` in `output`.
 For edges, see [`tile_store_partial`](collectives.md#collectives-raw-tile--fn-tile_store_partial).
@@ -3763,7 +3767,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::raw::tile::tile_store`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L229" title="View tile_store on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L233" title="View tile_store on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_store(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, output: ptr<storage, array<f32>, read_write>, first: u32, row_stride: u32, ctx: WorkgroupContext)
@@ -3777,7 +3781,7 @@ public fn tile_store(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWo
 
 ### tile_store_partial
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L257" title="View the first implementation of tile_store_partial on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L261" title="View the first implementation of tile_store_partial on GitHub">Source</a></p>
 
 Stores only the top-left `valid_rows × valid_columns` rectangle of
 `tile` in `output`. Only those tile elements must be initialized.
@@ -3803,7 +3807,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::raw::tile::tile_store_partial`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L257" title="View tile_store_partial on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L261" title="View tile_store_partial on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_store_partial(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, output: ptr<storage, array<f32>, read_write>, first: u32, row_stride: u32, valid_rows: u32, valid_columns: u32, ctx: WorkgroupContext)
@@ -3845,7 +3849,7 @@ public fn tile_view(tile: WorkgroupTile) -> RawWorkgroupTile
 
 <p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L67" title="View the first implementation of tile_write on GitHub">Source</a></p>
 
-Writes an element of `tile` in `words`. Invocation-local in compute shaders.
+Writes an element of `tile` in `pool`. Invocation-local in compute shaders.
 Use `row < tile.rows` and `column < tile.columns`. Separate the write from
 other lanes' accesses to the same word with a workgroup barrier.
 
@@ -3858,7 +3862,7 @@ other lanes' accesses to the same word with a workgroup barrier.
 <p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/raw/tile.wesl#L67" title="View tile_write on GitHub">Source</a></p>
 
 ```wgsl
-public fn tile_write(words: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, row: u32, column: u32, value: f32)
+public fn tile_write(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, tile: RawWorkgroupTile, row: u32, column: u32, value: f32)
 ```
 
 </div>
@@ -11287,9 +11291,10 @@ public fn tile_destroy(tile: WorkgroupTile, ctx: WorkgroupContext) -> bool
 
 ### tile_load
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L125" title="View the first implementation of tile_load on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L126" title="View the first implementation of tile_load on GitHub">Source</a></p>
 
 Loads every element of `tile` from `input`. For edges, see [`tile_load_partial`](collectives.md#collectives-tile--fn-tile_load_partial).
+For a `read_write` input, use [`tile_load_rw`](collectives.md#collectives-tile--fn-tile_load_rw).
 
 The storage index is `first + row * row_stride + column` in `f32` elements.
 Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -11309,7 +11314,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::tile::tile_load`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L125" title="View tile_load on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L126" title="View tile_load on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_load(tile: WorkgroupTile, input: ptr<storage, array<f32>, read>, first: u32, row_stride: u32, ctx: WorkgroupContext)
@@ -11323,13 +11328,14 @@ public fn tile_load(tile: WorkgroupTile, input: ptr<storage, array<f32>, read>, 
 
 ### tile_load_partial
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L152" title="View the first implementation of tile_load_partial on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L154" title="View the first implementation of tile_load_partial on GitHub">Source</a></p>
 
 Loads the top-left `valid_rows × valid_columns` rectangle of `tile`
 from `input` and fills every other element with `padding`.
 Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
 If either count is zero, no storage is accessed and any `first` and
 `row_stride` are valid. The whole tile receives `padding`.
+For a `read_write` input, use [`tile_load_partial_rw`](collectives.md#collectives-tile--fn-tile_load_partial_rw).
 
 The storage index is `first + row * row_stride + column` in `f32` elements.
 Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -11349,7 +11355,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::tile::tile_load_partial`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L152" title="View tile_load_partial on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L154" title="View tile_load_partial on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_load_partial(tile: WorkgroupTile, input: ptr<storage, array<f32>, read>, first: u32, row_stride: u32, valid_rows: u32, valid_columns: u32, padding: f32, ctx: WorkgroupContext)
@@ -11363,14 +11369,15 @@ public fn tile_load_partial(tile: WorkgroupTile, input: ptr<storage, array<f32>,
 
 ### tile_load_partial_rw
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L217" title="View the first implementation of tile_load_partial_rw on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L221" title="View the first implementation of tile_load_partial_rw on GitHub">Source</a></p>
 
 Loads the top-left `valid_rows × valid_columns` rectangle of `tile`
 from `input` and fills every other element with `padding`.
 Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
 If either count is zero, no storage is accessed and any `first` and
 `row_stride` are valid. The whole tile receives `padding`.
-Leaves the read-write input unchanged.
+Reads a `read_write` input without modifying it. For a `read` input,
+use [`tile_load_partial`](collectives.md#collectives-tile--fn-tile_load_partial).
 
 The storage index is `first + row * row_stride + column` in `f32` elements.
 Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -11390,7 +11397,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::tile::tile_load_partial_rw`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L217" title="View tile_load_partial_rw on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L221" title="View tile_load_partial_rw on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_load_partial_rw(tile: WorkgroupTile, input: ptr<storage, array<f32>, read_write>, first: u32, row_stride: u32, valid_rows: u32, valid_columns: u32, padding: f32, ctx: WorkgroupContext)
@@ -11404,10 +11411,11 @@ public fn tile_load_partial_rw(tile: WorkgroupTile, input: ptr<storage, array<f3
 
 ### tile_load_rw
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L189" title="View the first implementation of tile_load_rw on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L192" title="View the first implementation of tile_load_rw on GitHub">Source</a></p>
 
 Loads every element of `tile` from `input`. For edges, see [`tile_load_partial_rw`](collectives.md#collectives-tile--fn-tile_load_partial_rw).
-Leaves the read-write input unchanged.
+Reads a `read_write` input without modifying it. For a `read` input,
+use [`tile_load`](collectives.md#collectives-tile--fn-tile_load).
 
 The storage index is `first + row * row_stride + column` in `f32` elements.
 Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -11427,7 +11435,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::tile::tile_load_rw`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L189" title="View tile_load_rw on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L192" title="View tile_load_rw on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_load_rw(tile: WorkgroupTile, input: ptr<storage, array<f32>, read_write>, first: u32, row_stride: u32, ctx: WorkgroupContext)
@@ -11495,7 +11503,7 @@ public fn tile_read(tile: WorkgroupTile, row: u32, column: u32) -> f32
 
 ### tile_store
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L254" title="View the first implementation of tile_store on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L258" title="View the first implementation of tile_store on GitHub">Source</a></p>
 
 Stores every element of an initialized `tile` in `output`.
 For edges, see [`tile_store_partial`](collectives.md#collectives-tile--fn-tile_store_partial).
@@ -11518,7 +11526,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::tile::tile_store`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L254" title="View tile_store on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L258" title="View tile_store on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_store(tile: WorkgroupTile, output: ptr<storage, array<f32>, read_write>, first: u32, row_stride: u32, ctx: WorkgroupContext)
@@ -11532,7 +11540,7 @@ public fn tile_store(tile: WorkgroupTile, output: ptr<storage, array<f32>, read_
 
 ### tile_store_partial
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L281" title="View the first implementation of tile_store_partial on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L285" title="View the first implementation of tile_store_partial on GitHub">Source</a></p>
 
 Stores only the top-left `valid_rows × valid_columns` rectangle of
 `tile` in `output`. Only those tile elements must be initialized.
@@ -11558,7 +11566,7 @@ dispatches for dependencies across workgroups.
 
 #### `nibe_gpu::collectives::tile::tile_store_partial`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L281" title="View tile_store_partial on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/collectives/tile.wesl#L285" title="View tile_store_partial on GitHub">Source</a></p>
 
 ```wgsl
 public fn tile_store_partial(tile: WorkgroupTile, output: ptr<storage, array<f32>, read_write>, first: u32, row_stride: u32, valid_rows: u32, valid_columns: u32, ctx: WorkgroupContext)

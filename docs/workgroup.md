@@ -173,12 +173,18 @@ rectangle to the buffer. Every copied index must fit in `u32` and lie
 within the buffer. For multiple rows the stride must be at least the
 copied width. For a single row it can be zero.
 
-For a `read_write` input, use [`tile_load_rw`](lib/collectives.md#collectives-tile--fn-tile_load_rw)
+In both the default and raw APIs, the `_rw` suffix means the input buffer
+is bound as `read_write`. Use [`tile_load_rw`](lib/collectives.md#collectives-tile--fn-tile_load_rw)
 or [`tile_load_partial_rw`](lib/collectives.md#collectives-tile--fn-tile_load_partial_rw).
-Neither changes the input. The calls synchronize workgroup memory only.
+All loads leave the input unchanged.
+
+Tile transfers synchronize workgroup memory only.
 Use `storageBarrier()` between dependent storage accesses by different
 lanes, including before overwriting data other lanes just loaded.
 Use separate dispatches for dependencies across workgroups.
+
+For per-lane vectors, the [blocked and striped loads and stores](tutorial/exchange.md)
+clip the item count to the available buffer elements.
 
 ### Solving a linear system
 

@@ -84,6 +84,14 @@ differs between them:
   Keep a suffix that is part of the meaning, such as `rotate_2d`, or that
   avoids a WGSL builtin, such as `cross_2d`.
 
+When an input storage buffer normally uses `read` access, append `_rw` to
+the name of the version that accepts a `read_write` binding. For example,
+`tile_load` and `tile_load_partial` have counterparts named `tile_load_rw`
+and `tile_load_partial_rw`. Both versions leave the input unchanged.
+Link each version to its counterpart in the reference.
+Device collections with a writable default use `_read_only` for the
+read-only version, as in `sparse_get_read_only`.
+
 `nibe check` rejects a tagged version that is the only one in its family, a
 tagged version whose name lacks its type or dimension, and a family tagged
 with a dimension or type that all its versions share.

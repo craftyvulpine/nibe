@@ -4,7 +4,8 @@
 {% set suffix = "_rw" if operation == "load_rw" else "" %}
 {% set base = "load" if load else "store" %}
 {% for partial in [false, true] %}
-{% set name = base ~ ("_partial" if partial else "") ~ suffix %}
+{% set stem = base ~ ("_partial" if partial else "") %}
+{% set name = stem ~ suffix %}
 
 {% if partial %}
 {% if load %}
@@ -24,7 +25,10 @@
 /// For edges, see [`tile_store_partial`].
 {%- endif %}
 {%- if suffix %}
-/// Leaves the read-write input unchanged.
+/// Reads a `read_write` input without modifying it. For a `read` input,
+/// use [`tile_{{ stem }}`].
+{%- elif load %}
+/// For a `read_write` input, use [`tile_{{ stem }}_rw`].
 {%- endif %}
 ///
 /// The storage index is `first + row * row_stride + column` in `f32` elements.

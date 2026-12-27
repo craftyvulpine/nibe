@@ -110,6 +110,7 @@ public fn tile_write(tile: WorkgroupTile, row: u32, column: u32, value: f32) {
 }
 
 /// Loads every element of `tile` from `input`. For edges, see [`tile_load_partial`].
+/// For a `read_write` input, use [`tile_load_rw`].
 ///
 /// The storage index is `first + row * row_stride + column` in `f32` elements.
 /// Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -137,6 +138,7 @@ public fn tile_load(
 /// Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
 /// If either count is zero, no storage is accessed and any `first` and
 /// `row_stride` are valid. The whole tile receives `padding`.
+/// For a `read_write` input, use [`tile_load_partial_rw`].
 ///
 /// The storage index is `first + row * row_stride + column` in `f32` elements.
 /// Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -173,7 +175,8 @@ public fn tile_load_partial(
 }
 
 /// Loads every element of `tile` from `input`. For edges, see [`tile_load_partial_rw`].
-/// Leaves the read-write input unchanged.
+/// Reads a `read_write` input without modifying it. For a `read` input,
+/// use [`tile_load`].
 ///
 /// The storage index is `first + row * row_stride + column` in `f32` elements.
 /// Every accessed index must fit in `u32` without overflow and be in bounds.
@@ -201,7 +204,8 @@ public fn tile_load_rw(
 /// Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
 /// If either count is zero, no storage is accessed and any `first` and
 /// `row_stride` are valid. The whole tile receives `padding`.
-/// Leaves the read-write input unchanged.
+/// Reads a `read_write` input without modifying it. For a `read` input,
+/// use [`tile_load_partial`].
 ///
 /// The storage index is `first + row * row_stride + column` in `f32` elements.
 /// Every accessed index must fit in `u32` without overflow and be in bounds.

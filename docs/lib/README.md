@@ -5,7 +5,7 @@
 | [Animation](animation.md) | Easing curves and analytic damped springs. |
 | [Bits](bits.md) | Bit manipulation, masks, packing, alignment, and interleaving. |
 | [Collections](collections.md) | Bitsets, bit-packed and sparse arrays, brick grids, queues, hash maps and sets, ID counters, sorted searches and CSR structures. |
-| [Collectives](collectives.md) | Workgroup reductions, scans, votes, broadcasts, sorting, histograms, compaction, tile linear algebra, and one- and two-dimensional Fourier transforms. |
+| [Collectives](collectives.md) | Workgroup reductions, scans, votes, broadcasts, sorting, histograms, compaction, tile loads and stores, tile linear algebra, and one- and two-dimensional Fourier transforms. |
 | [Colour](colour.md) | sRGB transfer curves, luminance, HSL, HSV, Oklab and OKLCh, hue rotation, blend modes, compositing, tone mapping, and colour palettes. |
 | [Device](device.md) | Scans, reductions, sorting, histograms, compaction and weight-capped runs across workgroups. |
 | [Curve](curve.md) | Bézier, Hermite, Catmull–Rom, and B-spline curves, arc lengths, curvature, bounding boxes, closest points, and parametric surfaces. |
@@ -16,7 +16,7 @@
 | [Geom](geom.md) | Geometric primitives, bounding volumes, barycentric coordinates, distances, and intersections. |
 | [Graphs](graphs.md) | Compressed sparse row assembly from weighted node pairs, connected components and weight-capped label propagation. |
 | [Hash](hash.md) | Integer, floating-point, and vector hash functions. |
-| [Light](light.md) | Diffuse and specular BRDF terms, Fresnel reflectance and light distance attenuation. |
+| [Light](light.md) | Diffuse and specular BRDF terms, Fresnel reflectance, distance attenuation, transmission through a medium, and light scattering. |
 | [Linalg](linalg.md) | Dense and sparse matrix operations, decompositions, linear systems, and eigenvalues. |
 | [Math](math.md) | Arithmetic, complex numbers, interpolation, smooth ramps, numerical functions, and vector operations. |
 | [Memory](memory.md) | Multidimensional indexing, strides, alignment, and buffer layout utilities. |
