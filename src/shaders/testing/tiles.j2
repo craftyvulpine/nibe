@@ -1,0 +1,23 @@
+{# Each triple is a name and two WESL expressions for the row and column counts.
+   Call in uniform control flow. Keep the caller's failure value independent
+   of the tile contents, including when only some tiles could be created. #}
+{% macro create_tiles(tiles, failure="false") %}
+    {%- for name, rows, columns in tiles %}
+    let {{ name }} = tile_create({{ rows }}, {{ columns }}, ctx);
+    {%- endfor %}
+    if {% for name, rows, columns in tiles %}{{ " || " if not loop.first }}!tile_ok({{ name }}){% endfor %} {
+        {%- for name, rows, columns in tiles %}
+        if tile_ok({{ name }}) { tile_destroy({{ name }}, ctx); }
+        {%- endfor %}
+        return {{ failure }};
+    }
+{% endmacro %}
+
+{# Destroy in creation order. Put the collective first so it always runs.
+   Include `destroyed` in the test result. #}
+{% macro destroy_tiles(tiles) %}
+    var destroyed = true;
+    {%- for name, rows, columns in tiles %}
+    destroyed = tile_destroy({{ name }}, ctx) && destroyed;
+    {%- endfor %}
+{% endmacro %}
