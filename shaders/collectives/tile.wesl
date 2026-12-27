@@ -19,10 +19,25 @@
 //! }
 //! ```
 //!
-//! Creation, destruction and element access require `unrestricted_pointer_parameters`.
+//! Use [`tile_load_partial`] to pad an edge tile. For a live 2 × 3 tile,
+//! this copies two columns from each row and fills the third with zeros.
+//! [`tile_store_partial`] leaves the third column of the output untouched.
+//!
+//! ```wesl
+//! tile_load_partial(tile, &input, 0u, 2u, 2u, 2u, 0.0, ctx);
+//! tile_store_partial(tile, &output, 0u, 3u, 2u, 2u, ctx);
+//! ```
+//!
+//! Creation, destruction, element access and transfers require `unrestricted_pointer_parameters`.
 
 import nibe_gpu::collectives::raw::tile::{
+    tile_load as raw_load,
+    tile_load_partial as raw_load_partial,
+    tile_load_partial_rw as raw_load_partial_rw,
+    tile_load_rw as raw_load_rw,
     tile_read as raw_read,
+    tile_store as raw_store,
+    tile_store_partial as raw_store_partial,
     tile_view,
     tile_write as raw_write
 };
@@ -92,4 +107,194 @@ public fn tile_destroy(tile: WorkgroupTile, ctx: WorkgroupContext) -> bool {
 /// to that element with a workgroup barrier.
 public fn tile_write(tile: WorkgroupTile, row: u32, column: u32, value: f32) {
     raw_write(&scratch, tile_view(tile), row, column, value);
+}
+
+/// Loads every element of `tile` from `input`. For edges, see [`tile_load_partial`].
+///
+/// The storage index is `first + row * row_stride + column` in `f32` elements.
+/// Every accessed index must fit in `u32` without overflow and be in bounds.
+/// For multiple nonempty rows, `row_stride` must be at least `tile.columns`.
+///
+/// Compute-stage workgroup collective. All lanes call in uniform control
+/// flow with identical arguments except the entry point's unchanged `ctx`.
+/// Borrows a live [`WorkgroupTile`] in ordinary scratch without extra scratch.
+/// Entry and exit barriers synchronize workgroup memory only. Avoid
+/// concurrent writes to the input. Use `storageBarrier()`
+/// between dependent storage accesses by different lanes and separate
+/// dispatches for dependencies across workgroups.
+public fn tile_load(
+    tile: WorkgroupTile,
+    input: ptr<storage, array<f32>, read>,
+    first: u32,
+    row_stride: u32,
+    ctx: WorkgroupContext,
+) {
+    raw_load(&scratch, tile_view(tile), input, first, row_stride, ctx);
+}
+
+/// Loads the top-left `valid_rows × valid_columns` rectangle of `tile`
+/// from `input` and fills every other element with `padding`.
+/// Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
+/// If either count is zero, no storage is accessed and any `first` and
+/// `row_stride` are valid. The whole tile receives `padding`.
+///
+/// The storage index is `first + row * row_stride + column` in `f32` elements.
+/// Every accessed index must fit in `u32` without overflow and be in bounds.
+/// For multiple nonempty rows, `row_stride` must be at least `valid_columns`.
+///
+/// Compute-stage workgroup collective. All lanes call in uniform control
+/// flow with identical arguments except the entry point's unchanged `ctx`.
+/// Borrows a live [`WorkgroupTile`] in ordinary scratch without extra scratch.
+/// Entry and exit barriers synchronize workgroup memory only. Avoid
+/// concurrent writes to the input. Use `storageBarrier()`
+/// between dependent storage accesses by different lanes and separate
+/// dispatches for dependencies across workgroups.
+public fn tile_load_partial(
+    tile: WorkgroupTile,
+    input: ptr<storage, array<f32>, read>,
+    first: u32,
+    row_stride: u32,
+    valid_rows: u32,
+    valid_columns: u32,
+    padding: f32,
+    ctx: WorkgroupContext,
+) {
+    raw_load_partial(
+        &scratch,
+        tile_view(tile),
+        input,
+        first,
+        row_stride,
+        valid_rows,
+        valid_columns,
+        padding,
+        ctx,
+    );
+}
+
+/// Loads every element of `tile` from `input`. For edges, see [`tile_load_partial_rw`].
+/// Leaves the read-write input unchanged.
+///
+/// The storage index is `first + row * row_stride + column` in `f32` elements.
+/// Every accessed index must fit in `u32` without overflow and be in bounds.
+/// For multiple nonempty rows, `row_stride` must be at least `tile.columns`.
+///
+/// Compute-stage workgroup collective. All lanes call in uniform control
+/// flow with identical arguments except the entry point's unchanged `ctx`.
+/// Borrows a live [`WorkgroupTile`] in ordinary scratch without extra scratch.
+/// Entry and exit barriers synchronize workgroup memory only. Avoid
+/// concurrent writes to the input. Use `storageBarrier()`
+/// between dependent storage accesses by different lanes and separate
+/// dispatches for dependencies across workgroups.
+public fn tile_load_rw(
+    tile: WorkgroupTile,
+    input: ptr<storage, array<f32>, read_write>,
+    first: u32,
+    row_stride: u32,
+    ctx: WorkgroupContext,
+) {
+    raw_load_rw(&scratch, tile_view(tile), input, first, row_stride, ctx);
+}
+
+/// Loads the top-left `valid_rows × valid_columns` rectangle of `tile`
+/// from `input` and fills every other element with `padding`.
+/// Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
+/// If either count is zero, no storage is accessed and any `first` and
+/// `row_stride` are valid. The whole tile receives `padding`.
+/// Leaves the read-write input unchanged.
+///
+/// The storage index is `first + row * row_stride + column` in `f32` elements.
+/// Every accessed index must fit in `u32` without overflow and be in bounds.
+/// For multiple nonempty rows, `row_stride` must be at least `valid_columns`.
+///
+/// Compute-stage workgroup collective. All lanes call in uniform control
+/// flow with identical arguments except the entry point's unchanged `ctx`.
+/// Borrows a live [`WorkgroupTile`] in ordinary scratch without extra scratch.
+/// Entry and exit barriers synchronize workgroup memory only. Avoid
+/// concurrent writes to the input. Use `storageBarrier()`
+/// between dependent storage accesses by different lanes and separate
+/// dispatches for dependencies across workgroups.
+public fn tile_load_partial_rw(
+    tile: WorkgroupTile,
+    input: ptr<storage, array<f32>, read_write>,
+    first: u32,
+    row_stride: u32,
+    valid_rows: u32,
+    valid_columns: u32,
+    padding: f32,
+    ctx: WorkgroupContext,
+) {
+    raw_load_partial_rw(
+        &scratch,
+        tile_view(tile),
+        input,
+        first,
+        row_stride,
+        valid_rows,
+        valid_columns,
+        padding,
+        ctx,
+    );
+}
+
+/// Stores every element of an initialized `tile` in `output`.
+/// For edges, see [`tile_store_partial`].
+///
+/// The storage index is `first + row * row_stride + column` in `f32` elements.
+/// Every accessed index must fit in `u32` without overflow and be in bounds.
+/// For multiple nonempty rows, `row_stride` must be at least `tile.columns`.
+///
+/// Compute-stage workgroup collective. All lanes call in uniform control
+/// flow with identical arguments except the entry point's unchanged `ctx`.
+/// Borrows a live [`WorkgroupTile`] in ordinary scratch without extra scratch.
+/// Entry and exit barriers synchronize workgroup memory only. Avoid
+/// overlapping output and concurrent access to it. Use `storageBarrier()`
+/// between dependent storage accesses by different lanes and separate
+/// dispatches for dependencies across workgroups.
+public fn tile_store(
+    tile: WorkgroupTile,
+    output: ptr<storage, array<f32>, read_write>,
+    first: u32,
+    row_stride: u32,
+    ctx: WorkgroupContext,
+) {
+    raw_store(&scratch, tile_view(tile), output, first, row_stride, ctx);
+}
+
+/// Stores only the top-left `valid_rows × valid_columns` rectangle of
+/// `tile` in `output`. Only those tile elements must be initialized.
+/// Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
+/// If either count is zero, no storage is accessed and any `first` and
+/// `row_stride` are valid. Nothing is written.
+///
+/// The storage index is `first + row * row_stride + column` in `f32` elements.
+/// Every accessed index must fit in `u32` without overflow and be in bounds.
+/// For multiple nonempty rows, `row_stride` must be at least `valid_columns`.
+///
+/// Compute-stage workgroup collective. All lanes call in uniform control
+/// flow with identical arguments except the entry point's unchanged `ctx`.
+/// Borrows a live [`WorkgroupTile`] in ordinary scratch without extra scratch.
+/// Entry and exit barriers synchronize workgroup memory only. Avoid
+/// overlapping output and concurrent access to it. Use `storageBarrier()`
+/// between dependent storage accesses by different lanes and separate
+/// dispatches for dependencies across workgroups.
+public fn tile_store_partial(
+    tile: WorkgroupTile,
+    output: ptr<storage, array<f32>, read_write>,
+    first: u32,
+    row_stride: u32,
+    valid_rows: u32,
+    valid_columns: u32,
+    ctx: WorkgroupContext,
+) {
+    raw_store_partial(
+        &scratch,
+        tile_view(tile),
+        output,
+        first,
+        row_stride,
+        valid_rows,
+        valid_columns,
+        ctx,
+    );
 }

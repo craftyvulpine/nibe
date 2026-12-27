@@ -1,0 +1,152 @@
+import nibe_gpu::collectives::tile::{
+    tile_create, tile_destroy, tile_ok, tile_load, tile_load_partial,
+    tile_load_rw, tile_load_partial_rw, tile_store, tile_store_partial,
+};
+import nibe_gpu::collectives::raw::tile::{
+    RawWorkgroupTile, tile_load as raw_load, tile_load_partial as raw_load_partial,
+    tile_load_rw as raw_load_rw, tile_load_partial_rw as raw_load_partial_rw,
+    tile_store as raw_store, tile_store_partial as raw_store_partial,
+};
+import workgroup::context::{WORKGROUP_SIZE, WorkgroupContext};
+import workgroup::scratch::{SCRATCH_SIZE, SCRATCH_POOL_BLOCK_WORDS, scratch};
+{% from "testing/tiles.j2" import create_tiles, destroy_tiles %}
+{% set tiles = [("tile", "3u", "5u"), ("guard", "1u", "4u")] %}
+
+var<workgroup> pool: array<u32, SCRATCH_SIZE>;
+@group(1) @binding(0) var<storage, read_write> data: array<f32>;
+@group(1) @binding(1) var<storage, read> input: array<f32>;
+
+fn seed(ctx: WorkgroupContext) {
+    for (var i = ctx.index; i < 21u; i += WORKGROUP_SIZE) {
+        data[i] = f32(i) + 0.5;
+    }
+}
+
+{% macro start(words) %}
+    {% if words == "pool" %}
+    let tile = RawWorkgroupTile(4u, 3u, 5u);
+    {% else %}
+    // The tile occupies words 4..18, followed by one word of pool padding.
+    {{ create_tiles(tiles, "vec4<bool>(false)") }}
+    {% endif %}
+    if ctx.index == 0u {
+        {{ words }}[3] = 123u;
+        {{ words }}[19] = 456u;
+    }
+{% endmacro %}
+
+{% macro finish(words) %}
+    let guards = {{ words }}[3] == 123u && {{ words }}[19] == 456u;
+    {% if words == "scratch" %}
+    {{ destroy_tiles(tiles) }}
+    {% endif %}
+    return vec4<bool>(full, partial, empty, guards{{ " && destroyed" if words == "scratch" }});
+{% endmacro %}
+
+{% for words in ["scratch", "pool"] %}
+{% set raw = words == "pool" %}
+{% set prefix = "raw_" if raw else "tile_" %}
+{% set args = "&pool, tile" if raw else "tile" %}
+
+fn matches_{{ words }}(expected: array<f32, 15>) -> bool {
+    for (var i = 0u; i < 15u; i++) {
+        if bitcast<f32>({{ words }}[4u + i]) != expected[i] { return false; }
+    }
+    return true;
+}
+
+{% for suffix in ["", "_rw"] %}
+{% set source = "data" if suffix else "input" %}
+@pipeline_override(SCRATCH_SIZE, 20u)
+{% if not raw %}
+@pipeline_override(SCRATCH_POOL_BLOCK_WORDS, 4u)
+{% endif %}
+@buffer(data, 21u, 0u)
+{% if not suffix %}
+@buffer_view(input, data)
+{% endif %}
+@setup(seed)
+@expects(vec4<bool>(true))
+fn test_load{{ suffix }}_{{ words }}(ctx: WorkgroupContext) -> vec4<bool> {
+    {{ start(words) }}
+    {{ prefix }}load{{ suffix }}({{ args }}, &{{ source }}, 2u, 7u, ctx);
+    let full = matches_{{ words }}(array<f32, 15>(
+        2.5, 3.5, 4.5, 5.5, 6.5,
+        9.5, 10.5, 11.5, 12.5, 13.5,
+        16.5, 17.5, 18.5, 19.5, 20.5,
+    ));
+
+    // Each nonempty load ends at the last input element.
+    {{ prefix }}load_partial{{ suffix }}({{ args }}, &{{ source }}, 14u, 4u, 2u, 3u, -1.5, ctx);
+    var partial = matches_{{ words }}(array<f32, 15>(
+        14.5, 15.5, 16.5, -1.5, -1.5,
+        18.5, 19.5, 20.5, -1.5, -1.5,
+        -1.5, -1.5, -1.5, -1.5, -1.5,
+    ));
+
+    // A single row needs no stride.
+    {{ prefix }}load_partial{{ suffix }}({{ args }}, &{{ source }}, 17u, 0u, 1u, 4u, -4.0, ctx);
+    partial &= matches_{{ words }}(array<f32, 15>(
+        17.5, 18.5, 19.5, 20.5, -4.0,
+        -4.0, -4.0, -4.0, -4.0, -4.0,
+        -4.0, -4.0, -4.0, -4.0, -4.0,
+    ));
+
+    {{ prefix }}load_partial{{ suffix }}({{ args }}, &{{ source }}, 0xffffffffu, 0u, 0u, 5u, -2.0, ctx);
+    var empty = true;
+    for (var i = 4u; i < 19u; i++) {
+        empty &= bitcast<f32>({{ words }}[i]) == -2.0;
+    }
+    {{ prefix }}load_partial{{ suffix }}({{ args }}, &{{ source }}, 0u, 0xffffffffu, 3u, 0u, -3.0, ctx);
+    for (var i = 4u; i < 19u; i++) {
+        empty &= bitcast<f32>({{ words }}[i]) == -3.0;
+    }
+    {% if suffix %}
+    storageBarrier();
+    for (var i = 0u; i < 21u; i++) {
+        partial &= data[i] == f32(i) + 0.5;
+    }
+    {% endif %}
+    {{ finish(words) }}
+}
+{% endfor %}
+
+@pipeline_override(SCRATCH_SIZE, 20u)
+{% if not raw %}
+@pipeline_override(SCRATCH_POOL_BLOCK_WORDS, 4u)
+{% endif %}
+@buffer(data, 44u, 0xbf800000u)
+@expects(vec4<bool>(true))
+fn test_store_{{ words }}(ctx: WorkgroupContext) -> vec4<bool> {
+    {{ start(words) }}
+    // Reverse lane ownership so stores depend on other lanes' writes.
+    for (var i = ctx.index; i < 15u; i += WORKGROUP_SIZE) {
+        {{ words }}[18u - i] = bitcast<u32>(f32(15u - i));
+    }
+    {{ prefix }}store({{ args }}, &data, 2u, 7u, ctx);
+    {{ prefix }}store_partial({{ args }}, &data, 23u, 4u, 2u, 3u, ctx);
+    {{ prefix }}store_partial({{ args }}, &data, 40u, 0u, 1u, 4u, ctx);
+    storageBarrier();
+    let expected = array<f32, 32>(
+        -1.0, -1.0, 1, 2, 3, 4, 5, -1.0, -1.0, 6, 7, 8, 9, 10, -1.0, -1.0,
+        11, 12, 13, 14, 15, -1.0, -1.0, 1, 2, 3, -1.0, 6, 7, 8, -1.0, -1.0,
+    );
+    var full = true;
+    var partial = data[40] == 1.0 && data[41] == 2.0 && data[42] == 3.0 && data[43] == 4.0;
+    for (var i = 0u; i < 22u; i++) {
+        full &= data[i] == expected[i];
+    }
+    for (var i = 22u; i < 32u; i++) {
+        partial &= data[i] == expected[i];
+    }
+    {{ prefix }}store_partial({{ args }}, &data, 32u, 5u, 0u, 5u, ctx);
+    storageBarrier();
+    {{ prefix }}store_partial({{ args }}, &data, 34u, 2u, 3u, 0u, ctx);
+    storageBarrier();
+    var empty = true;
+    for (var i = 32u; i < 40u; i++) {
+        empty &= data[i] == -1.0;
+    }
+    {{ finish(words) }}
+}
+{% endfor %}

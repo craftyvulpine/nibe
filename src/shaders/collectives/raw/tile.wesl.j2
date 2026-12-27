@@ -13,8 +13,18 @@
 //! workgroupBarrier();
 //! let value = tile_read(&words, tile, 1u, 2u);
 //! ```
+//!
+//! To fill the same tile from two rows of a read-only storage array, use
+//! [`tile_load`]. Here the rows start at elements 1 and 5.
+//!
+//! ```wesl
+//! tile_load(&words, tile, &input, 1u, 4u, ctx);
+//! ```
+//!
+//! Transfers require `unrestricted_pointer_parameters`.
 
 import nibe_gpu::collectives::tile::WorkgroupTile;
+import workgroup::context::{WORKGROUP_SIZE, WorkgroupContext, require_workgroup_config};
 import workgroup::scratch::SCRATCH_SIZE;
 
 /// A borrowed rectangle of contiguous words. Both dimensions must be positive.
@@ -63,3 +73,6 @@ public fn tile_write(
 ) {
     (*words)[tile.first + row * tile.columns + column] = bitcast<u32>(value);
 }
+
+{% set raw = true %}
+{% include "collectives/tile_transfer.j2" %}

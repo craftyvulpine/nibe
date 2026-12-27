@@ -1,0 +1,89 @@
+{% for operation in ["load", "load_rw", "store"] %}
+{% set load = operation != "store" %}
+{% set buffer = "input" if load else "output" %}
+{% set suffix = "_rw" if operation == "load_rw" else "" %}
+{% set base = "load" if load else "store" %}
+{% for partial in [false, true] %}
+{% set name = base ~ ("_partial" if partial else "") ~ suffix %}
+
+{% if partial %}
+{% if load %}
+/// Loads the top-left `valid_rows × valid_columns` rectangle of `tile`
+/// from `input` and fills every other element with `padding`.
+{%- else %}
+/// Stores only the top-left `valid_rows × valid_columns` rectangle of
+/// `tile` in `output`. Only those tile elements must be initialized.
+{%- endif %}
+/// Require `valid_rows <= tile.rows` and `valid_columns <= tile.columns`.
+/// If either count is zero, no storage is accessed and any `first` and
+/// `row_stride` are valid. {{ "The whole tile receives `padding`." if load else "Nothing is written." }}
+{%- elif load %}
+/// Loads every element of `tile` from `input`. For edges, see [`tile_load_partial{{ suffix }}`].
+{%- else %}
+/// Stores every element of an initialized `tile` in `output`.
+/// For edges, see [`tile_store_partial`].
+{%- endif %}
+{%- if suffix %}
+/// Leaves the read-write input unchanged.
+{%- endif %}
+///
+/// The storage index is `first + row * row_stride + column` in `f32` elements.
+/// Every accessed index must fit in `u32` without overflow and be in bounds.
+/// For multiple nonempty rows, `row_stride` must be at least `{{ "valid_columns" if partial else "tile.columns" }}`.
+///
+/// Compute-stage workgroup collective. All lanes call in uniform control
+/// flow with identical arguments except the entry point's unchanged `ctx`.
+/// Borrows a live [`{{ "RawWorkgroupTile" if raw else "WorkgroupTile" }}`] in {{ "`pool`" if raw else "ordinary scratch" }} without extra scratch.
+/// Entry and exit barriers synchronize workgroup memory only. Avoid
+/// {{ "concurrent writes to the input" if load else "overlapping output and concurrent access to it" }}. Use `storageBarrier()`
+/// between dependent storage accesses by different lanes and separate
+/// dispatches for dependencies across workgroups.
+public fn tile_{{ name }}(
+    {% if raw %}
+    pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
+    {% endif %}
+    tile: {{ "Raw" if raw }}WorkgroupTile,
+    {{ buffer }}: ptr<storage, array<f32>, {{ "read" if operation == "load" else "read_write" }}>,
+    first: u32, row_stride: u32,
+    {% if partial %}
+    valid_rows: u32, valid_columns: u32,
+    {% if load %}
+    padding: f32,
+    {% endif %}
+    {% endif %}
+    ctx: WorkgroupContext,
+) {
+    {% if not raw %}
+    raw_{{ name }}(&scratch, tile_view(tile), {{ buffer }}, first, row_stride,
+        {% if partial %}
+        valid_rows, valid_columns, {{ "padding," if load }}
+        {% endif %}
+        ctx);
+    {% elif not partial %}
+    tile_{{ base }}_partial{{ suffix }}(pool, tile, {{ buffer }}, first, row_stride,
+        tile.rows, tile.columns, {{ "0.0," if load }} ctx);
+    {% else %}
+    require_workgroup_config();
+    workgroupBarrier();
+    {% if load %}
+    for (var i = ctx.index; i < tile.rows * tile.columns; i += WORKGROUP_SIZE) {
+        let row = i / tile.columns;
+        let column = i % tile.columns;
+        var value = padding;
+        if row < valid_rows && column < valid_columns {
+            value = (*input)[first + row * row_stride + column];
+        }
+        (*pool)[tile.first + i] = bitcast<u32>(value);
+    }
+    {% else %}
+    for (var i = ctx.index; i < valid_rows * valid_columns; i += WORKGROUP_SIZE) {
+        let row = i / valid_columns;
+        let column = i % valid_columns;
+        (*output)[first + row * row_stride + column] = tile_read(pool, tile, row, column);
+    }
+    {% endif %}
+    workgroupBarrier();
+    {% endif %}
+}
+{% endfor %}
+{% endfor %}

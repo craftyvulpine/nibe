@@ -18,10 +18,22 @@
 //! }
 //! ```
 //!
-//! Creation, destruction and element access require `unrestricted_pointer_parameters`.
+//! Use [`tile_load_partial`] to pad an edge tile. For a live 2 × 3 tile,
+//! this copies two columns from each row and fills the third with zeros.
+//! [`tile_store_partial`] leaves the third column of the output untouched.
+//!
+//! ```wesl
+//! tile_load_partial(tile, &input, 0u, 2u, 2u, 2u, 0.0, ctx);
+//! tile_store_partial(tile, &output, 0u, 3u, 2u, 2u, ctx);
+//! ```
+//!
+//! Creation, destruction, element access and transfers require `unrestricted_pointer_parameters`.
 
 import nibe_gpu::collectives::raw::tile::{
     tile_view, tile_read as raw_read, tile_write as raw_write,
+    tile_load as raw_load, tile_load_partial as raw_load_partial,
+    tile_load_rw as raw_load_rw, tile_load_partial_rw as raw_load_partial_rw,
+    tile_store as raw_store, tile_store_partial as raw_store_partial,
 };
 import nibe_gpu::math::integer::wide::mul_hi_u32;
 import workgroup::arena::{Allocation, ARENA_EXHAUSTED, allocation_ok};
@@ -92,3 +104,6 @@ public fn tile_read(tile: WorkgroupTile, row: u32, column: u32) -> f32 {
 public fn tile_write(tile: WorkgroupTile, row: u32, column: u32, value: f32) {
     raw_write(&scratch, tile_view(tile), row, column, value);
 }
+
+{% set raw = false %}
+{% include "collectives/tile_transfer.j2" %}
