@@ -1762,9 +1762,9 @@ public fn ggx_visible_normal_pdf(view: vec3f, normal: vec3f, alpha: f32) -> f32
 
 <p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl" title="View shaders/light/medium.wesl on GitHub">Source</a></p>
 
-Compute how much light crosses a medium without being absorbed or
-scattered. The optical depth along a ray is the integral of its extinction
-coefficient over distance. Optical depths add across adjacent segments.
+Compute transmission and scattering in a medium. The optical depth
+along a ray is the integral of its extinction coefficient over distance.
+Optical depths add across adjacent segments.
 
 For constant extinction, multiply the coefficient in inverse metres by
 the distance in metres. In this example, `background` is the radiance
@@ -1800,7 +1800,7 @@ optical depth and continue. Reaching the end means the ray escaped.
 
 ### MediumWeights
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L41" title="View the first implementation of MediumWeights on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L42" title="View the first implementation of MediumWeights on GitHub">Source</a></p>
 
 Probabilities for a ray entering a segment of a medium. Use each field
 directly. Rounding can erase the smaller probability when subtracting
@@ -1812,7 +1812,7 @@ the larger one from 1.
 
 #### `nibe_gpu::light::medium::MediumWeights`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L41" title="View MediumWeights on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L42" title="View MediumWeights on GitHub">Source</a></p>
 
 ```wgsl
 public struct MediumWeights {
@@ -1839,7 +1839,7 @@ Fields:
 
 ### beer_lambert
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L61" title="View the first implementation of beer_lambert on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L62" title="View the first implementation of beer_lambert on GitHub">Source</a></p>
 
 Returns transmittance $`e^{-\tau}`$ and opacity $`1 - e^{-\tau}`$
 for a nonnegative, dimensionless optical depth `optical_depth` ($`\tau`$).
@@ -1861,7 +1861,7 @@ and lose precision in small opacities.
 
 #### `nibe_gpu::light::medium::beer_lambert`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L61" title="View beer_lambert on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L62" title="View beer_lambert on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -1872,11 +1872,59 @@ public fn beer_lambert(optical_depth: f32) -> MediumWeights
 
 </div>
 
+<div id="light-medium--fn-henyey_greenstein"></div>
+
+### henyey_greenstein
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L119" title="View the first implementation of henyey_greenstein on GitHub">Source</a></p>
+
+Returns the fraction of scattered light per steradian given by the
+Henyey–Greenstein phase function. It integrates to 1 over the sphere.
+The density per steradian can exceed 1. Apply scattering albedo separately.
+
+`cos_theta` is the cosine between incoming and outgoing directions of
+light travel. A value of 1 means light continues straight ahead. The
+function clamps the cosine to [-1, 1] to absorb dot product roundoff.
+
+`anisotropy` in [-1, 1] sets the mean cosine. Positive values favour
+forward scattering, negative values favour backward scattering and zero
+gives $`1/(4\pi)`$ in every direction. At ±1 the distribution has no
+finite density, so each endpoint uses the nearest interior `f32` of
+the same sign, with magnitude $`1 - 2^{-24}`$.
+
+For mist that glows toward the sun, use
+`henyey_greenstein(dot(camera_to_sample, sample_to_sun), 0.75)`
+with unit directions. Both directions reverse the light's travel,
+so their dot product keeps the same sign.
+
+Relative error is at most $`2^{-19}`$ in source order for the supplied
+cosine. [Fast math on Metal](../known_issues.md#fast-math-on-metal)
+may reassociate terms and lose precision near a peak. Rounding the
+cosine itself by one `f32` step near a sharp peak can change the
+density by orders of magnitude.
+
+<div class="nibe-variants" data-family="henyey_greenstein" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::light::medium::henyey_greenstein">
+
+#### `nibe_gpu::light::medium::henyey_greenstein`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L119" title="View henyey_greenstein on GitHub">Source</a></p>
+
+```wgsl
+@must_use
+public fn henyey_greenstein(cos_theta: f32, anisotropy: f32) -> f32
+```
+
+</div>
+
+</div>
+
 <div id="light-medium--fn-optical_depth_from_opacity"></div>
 
 ### optical_depth_from_opacity
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L90" title="View the first implementation of optical_depth_from_opacity on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L91" title="View the first implementation of optical_depth_from_opacity on GitHub">Source</a></p>
 
 Returns the dimensionless optical depth $`-\ln(1 - a)`$ for opacity
 `opacity` ($`a`$) in [0, 1). Zero gives zero. Full opacity would require
@@ -1900,7 +1948,7 @@ and lose precision near zero.
 
 #### `nibe_gpu::light::medium::optical_depth_from_opacity`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L90" title="View optical_depth_from_opacity on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/medium.wesl#L91" title="View optical_depth_from_opacity on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
