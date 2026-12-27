@@ -18,7 +18,7 @@
 //! Pass disjoint live tiles in `pool`. The factor `a` must be square with
 //! `n` rows. The right-hand sides `b` must have `n` rows and `r` columns,
 //! one per right-hand side. Both dimensions must be positive. Each tile's
-//! `rows * columns` must fit in `SCRATCH_SIZE`, with
+//! `rows * columns` must fit in `SCRATCH_SIZE` without overflow, with
 //! `first <= SCRATCH_SIZE - rows * columns`.
 //! Store each `f32` as one bitcast `u32` at `first + row * columns + column`.
 //! Initialize the specified triangle including the diagonal and all of `b`.

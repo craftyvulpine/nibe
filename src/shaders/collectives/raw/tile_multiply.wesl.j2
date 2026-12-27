@@ -38,10 +38,11 @@ import workgroup::scratch::SCRATCH_SIZE;
 /// in uniform control flow with the same pool and compiler-uniform tiles.
 /// Pass the entry point’s `ctx` unchanged. Requires `unrestricted_pointer_parameters`.
 ///
-/// Pass three disjoint live tiles in `pool` of `m * k`, `k * n`
+/// Pass three disjoint live tiles in `pool`. They occupy `m * k`, `k * n`
 /// and `m * n` words respectively. Each length must fit in `SCRATCH_SIZE`
-/// with `first <= SCRATCH_SIZE - length`. Store each row-major `f32` as a
-/// bitcast `u32` at `first + row * columns + column`, without padding.
+/// without overflow, with `first <= SCRATCH_SIZE - length`. Store each
+/// row-major `f32` as a bitcast `u32` at `first + row * columns + column`,
+/// without padding.
 /// Initialize both inputs before calling. Entry and exit barriers publish
 /// prior writes and let all lanes read or reuse the tiles on return.
 /// The caller retains ownership. No additional scratch is needed.

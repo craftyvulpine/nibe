@@ -20,7 +20,7 @@ retained arena adds 32 bytes of metadata, including exhaustion tracking.
 
 Each arena has two ends. Collectives take temporary regions from the **stack
 end** (`scratch_acquire`, `atomic_scratch_acquire`) and release them in
-reverse order. Collections that outlive several calls take whole blocks from
+reverse order. Collections and tiles that outlive a call take whole blocks from
 the **pool end** (`scratch_pool_acquire`, `atomic_scratch_pool_acquire`) and
 may release them in any order. Claims at the pool end round up to whole blocks
 of `SCRATCH_POOL_BLOCK_WORDS` or `ATOMIC_SCRATCH_POOL_BLOCK_WORDS` words;
@@ -32,10 +32,12 @@ in their owning modules; include them in the resource contract.
 word per scalar item, or `K * WORKGROUP_SIZE` free words for `K` items
 per lane. Cooperative loads and stores do not allocate scratch.
 
-[Workgroup tiles](../workgroup.md#workgroup-tiles) borrow live allocations
-from the caller. Keep the same row-major layout across operations so one
-collective can read another's output directly. The caller checks allocation
-success and releases the regions once every lane has finished using them.
+[Workgroup tiles](../workgroup.md#workgroup-tiles) keep their shape with
+their storage. A `WorkgroupTile` owns ordinary scratch pool blocks until
+`tile_destroy`. A `RawWorkgroupTile` describes a borrowed region in a
+caller-provided array. Pass `&scratch` and `tile_view(tile)` to borrow a
+`WorkgroupTile` in a raw operation. Keep rows contiguous so the next
+operation can use the result directly.
 
 Scalar reductions, scans, segmented operations and ranking need
 `WORKGROUP_SIZE` free ordinary words. Vector reductions and scans need
@@ -66,20 +68,21 @@ Collections that live in a storage buffer shared across workgroups go in
 collectives that live in workgroup memory come in two layers:
 
 - The **raw** layer (`collections::workgroup::raw::*`,
-  `collectives::raw::histogram`) takes the workgroup arrays as pointers to
+  `collectives::raw::histogram`, `collectives::raw::tile`) takes pointers to
   `array<atomic<u32>, ATOMIC_SCRATCH_SIZE>` or `array<u32, SCRATCH_SIZE>`, plus
   an `Allocation` or descriptor saying where the data lives. It claims no
   scratch buffer.
-- The **default** layer, under the plain name (`collections::workgroup::*`,
-  `collectives::histogram`), is a hand-written wrapper: a collective
-  `*_create` acquires storage from the scratch buffers and returns a handle
-  holding the `Allocation`, a matching `*_destroy` or `*_release` frees it
-  and returns the release result, and the other functions call the raw
-  layer with `&scratch` or `&atomic_scratch`. When a raw function would reach
-  a buffer the default function doesn't need, add a raw variant that takes
-  only the needed array, such as the hash map's `hash_map_clear_keys`.
-  Collections use the pool end;
-  temporary algorithms such as histograms use the stack end.
+- The **default** layer (`collections::workgroup::*`,
+  `collectives::histogram`, `collectives::tile`) wraps the raw operations.
+  A collective `*_create` acquires storage from the scratch buffers and
+  returns a handle holding the `Allocation`. The matching `*_destroy` or
+  `*_release` frees it and returns the release result. Operations on the
+  handle call the raw layer with `&scratch` or `&atomic_scratch`.
+  When a raw function would reach a buffer the default function doesn't
+  need, add a raw variant that takes only the needed array, such as the
+  hash map's `hash_map_clear_keys`.
+  Collections and tiles use the pool end. Temporary algorithms such as
+  histograms use the stack end.
 
 The default layer may offer a smaller, higher-level API than the raw one.
 For example, the default `collections::workgroup::hash_map` stores one value
@@ -91,9 +94,9 @@ module; the raw module imports them. Callers of the default layer should not
 need raw imports. Raw-only descriptors and results stay in the raw module.
 The generated modules cannot re-export declarations.
 
-Name collection handles by scope: `WorkgroupHashMap`, `WorkgroupBitset`,
-`WorkgroupIdCounter`, and `WorkgroupHistogram`. Prefix caller-managed
-representations with `Raw`, such as `RawWorkgroupHashMap` and
+Include the scope in handle names such as `WorkgroupHashMap`, `WorkgroupBitset`,
+`WorkgroupIdCounter`, `WorkgroupHistogram` and `WorkgroupTile`. Prefix
+caller-managed representations with `Raw`, such as `RawWorkgroupHashMap` and
 `RawDeviceHashMap`. Reserve the unprefixed names for recommended interfaces;
 keep scratch allocation details in the documentation. Apply the same rule to
 counter sets. Value results such as `BinRange` and `IdCounterGrant` do not need

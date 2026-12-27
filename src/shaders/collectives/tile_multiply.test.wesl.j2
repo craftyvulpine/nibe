@@ -105,9 +105,13 @@ fn test_tile_multiply_{{ words }}(ctx: WorkgroupContext) -> vec4<bool> {
 
 // A[r,t] = r + t and B[t,c] = t - c. For t = 0..7, the sum of t is 28
 // and the sum of its squares is 140. All arithmetic is exact in f32.
-@pipeline_override(SCRATCH_SIZE, 193u)
+@pipeline_override(SCRATCH_SIZE, 194u)
 @expects(true)
 fn test_tile_multiply_cross_lane_8x8(ctx: WorkgroupContext) -> bool {
+    if ctx.index == 0u {
+        pool[0] = 101u;
+        pool[193] = 102u;
+    }
     for (var i = ctx.index; i < 64u; i += WORKGROUP_SIZE) {
         let row = f32(i / 8u);
         let col = f32(i % 8u);
@@ -126,5 +130,5 @@ fn test_tile_multiply_cross_lane_8x8(ctx: WorkgroupContext) -> bool {
         let expected = 140.0 + 28.0 * (r - c) - 8.0 * r * c;
         ok &= bitcast<f32>(pool[129u + index]) == expected;
     }
-    return ok;
+    return ok && pool[0] == 101u && pool[193] == 102u;
 }

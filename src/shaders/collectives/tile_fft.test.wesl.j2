@@ -118,8 +118,12 @@ fn test_{{ prefix }}{{ op }}_{{ rows }}x{{ columns }}(ctx: WorkgroupContext) -> 
     let ok = {{ prefix }}tile_read({{ args }}re, 0u, 0u) == -3.0
           && {{ prefix }}tile_read({{ args }}im, 0u, 0u) == 7.0;
     {% else %}
-    // An impulse at index one gives exact quarter turns. The inverse
-    // divides its input by four and rotates counterclockwise.
+    // An impulse at index one gives exact quarter turns.
+    {%- if rows == 4 %}
+    // The inverse divides its input by four and rotates counterclockwise.
+    {%- else %}
+    // The forward transform rotates clockwise without scaling.
+    {%- endif %}
     if ctx.index == 0u {
         for (var i = 0u; i < 4u; i++) {
             let x = select(0.0f, {{ "4.0f" if rows == 4 else "1.0f" }}, i == 1u);
@@ -154,11 +158,14 @@ fn test_{{ prefix }}{{ op }}_{{ rows }}x{{ columns }}(ctx: WorkgroupContext) -> 
 {% endfor %}
 {% endfor %}
 
-@pipeline_override(SCRATCH_SIZE, 258u)
+@pipeline_override(SCRATCH_SIZE, 259u)
 @expects(true)
 fn test_tile_fft_sixteenth_turns(ctx: WorkgroupContext) -> bool {
-    // Start with a unit impulse at (3, 5) in a zeroed workgroup array.
+    // A unit impulse at (3, 5) in zeroed planes surrounded by guard words.
     if ctx.index == 0u {
+        pool[0] = 101u;
+        pool[129] = 102u;
+        pool[258] = 103u;
         pool[1u + 3u * 8u + 5u] = bitcast<u32>(1.0f);
     }
     raw_tile_fft(&pool, RawWorkgroupTile(1u, 16u, 8u), RawWorkgroupTile(130u, 16u, 8u), ctx);
@@ -176,5 +183,5 @@ fn test_tile_fft_sixteenth_turns(ctx: WorkgroupContext) -> bool {
         // Allow for rounded rotations over seven stages at unit magnitude.
         ok = ok && approx_eq_abs_vec2f(z, expected, 0.000003);
     }
-    return ok;
+    return ok && pool[0] == 101u && pool[129] == 102u && pool[258] == 103u;
 }

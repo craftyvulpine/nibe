@@ -186,13 +186,13 @@ spurious failure, and the bound on probes.
 
 ### Workgroup storage the caller provides
 
-A collective that needs workgroup storage can take a pointer to caller-declared
-storage. Then several calls can
-use separate storage at the same time, and the caller can reuse it between
-calls. `nibe_gpu::collectives::raw::histogram` and the modules under
-`nibe_gpu::collections::workgroup::raw` work this way, with the arrays of
-`workgroup::scratch` as their types. Their default layers place the
-storage in the shared scratch memory of `workgroup::scratch` instead; see
+A collective can take a pointer to caller-declared workgroup storage.
+The caller can keep several regions live at once or reuse a region
+between calls. `nibe_gpu::collectives::raw::histogram`,
+`nibe_gpu::collectives::raw::tile` and the modules under
+`nibe_gpu::collections::workgroup::raw` take the same array types as
+`workgroup::scratch`. Their default layers use the shared arrays in
+`workgroup::scratch`. See
 [raw and default layers](collectives.md#offer-raw-and-default-layers).
 
 - **Publish the array length.** A workgroup array's length must be fixed when

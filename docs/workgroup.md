@@ -85,14 +85,15 @@ it needs. Sequential calls reuse the same memory. Your code may keep its own
 regions acquired across Nibe calls, as long as enough free capacity remains
 for each callee; nested live regions add up.
 
-The collections in `collections::workgroup` keep their storage in the pool
-ends of the scratch buffers; the default histogram in `collectives::histogram`
-borrows a temporary region from the stack end of `atomic_scratch`. Their
-handles hold the `Allocation` they own, and their release and destroy
-functions return the release function's result: `false` means one of the
-release checks failed. Their raw forms, `collectives::raw::histogram` and
-`collections::workgroup::raw`, take a buffer pointer and a region instead, so
-they can use regions of `atomic_scratch` or storage your application declares.
+The collections in `collections::workgroup` and the [tiles](#workgroup-tiles)
+in `collectives::tile` keep their storage in the pool ends of the scratch
+buffers. The default histogram in `collectives::histogram` borrows a
+temporary region from the stack end of `atomic_scratch`. Each handle
+records its allocations. Release and destroy functions return `false` if
+a release check fails. The raw operations under `collectives::raw` and
+`collections::workgroup::raw` take pointers and region descriptors, so
+they can use `scratch`, `atomic_scratch` or matching arrays declared by
+your shader.
 
 When a collective fails to acquire scratch, it records the shortfall and
 returns without touching the failed region. Discard its result if `scratch_max_missing(ctx)`
@@ -111,56 +112,95 @@ variables a shader reaches.
 
 ## Workgroup tiles
 
-The tile collectives share one row-major layout and require
-[`unrestricted_pointer_parameters`](#compiler-support). Each matrix or
-plane occupies a contiguous region with no padding. Store each `f32` as a
-`bitcast<u32>` at word `region.first + row * columns + column`. The FFT
-requires both dimensions to be powers of two. A matrix product with that
-shape can serve as its real plane without copying.
+Use a [`WorkgroupTile`](lib/collectives.md#module-collectivestile) for
+a matrix or one plane of a complex grid. Each tile stores its own shape
+and owns ordinary scratch pool blocks. You can pass it between operations
+and destroy tiles in any order. For example, after multiplying two
+matrices, you can free both inputs and use the product as the real plane
+of a 2D FFT if both dimensions are powers of two.
 
-| Operation | Live words | Result |
+Call `tile_create(rows, columns, ctx)` for each tile. Use positive dimensions
+whose product fits in `u32`. Check `tile_ok` before use and call `tile_destroy`
+once for every successful creation, even when another tile failed. The pool
+rounds **each tile** up to a multiple of `SCRATCH_POOL_BLOCK_WORDS`.
+Account for this rounding and other live allocations when choosing
+`SCRATCH_SIZE`. For example, with four-word blocks, a 2 × 3 tile uses eight
+words. The operations below borrow the tiles without allocating extra space.
+
+| Operation | Required shapes | Result |
 | --- | --- | --- |
-| [Multiply](lib/collectives.md#module-collectivestile_multiply) | `m * k + k * n + m * n` | The product of the first two matrices goes in the third. |
-| [Cholesky](lib/collectives.md#module-collectivestile_cholesky) | `n * n` | The lower factor replaces the lower triangle. |
-| [Triangular solve](lib/collectives.md#module-collectivestile_solve) | `n * n + n * r` | The solutions replace the `r` right-hand sides. |
-| [Forward or inverse FFT](lib/collectives.md#module-collectivestile_fft) | `2 * rows * columns` | The real and imaginary planes change in place. |
+| [Multiply](lib/collectives.md#module-collectivestile_multiply) | `m × k`, `k × n`, `m × n` | The product replaces the third tile. |
+| [Cholesky](lib/collectives.md#module-collectivestile_cholesky) | `n × n` | The lower factor replaces the lower triangle. |
+| [Triangular solve](lib/collectives.md#module-collectivestile_solve) | `n × n`, `n × r` | The solutions replace the `r` right-hand sides. |
+| [Forward or inverse FFT](lib/collectives.md#module-collectivestile_fft) | Two matching planes with power-of-two dimensions | Both planes change in place. |
 
-Reserve disjoint regions in `scratch` and check each with `allocation_ok`
-before use. The functions borrow these regions without checking them or
-allocating temporary space. Include all other live regions when choosing
-`SCRATCH_SIZE`. The matching `collectives::raw` functions take a pointer to
-your own workgroup `array<u32, SCRATCH_SIZE>` as their first argument.
+Use distinct, live tiles. The operations assume their shapes match the
+table and do not check them. All lanes call `tile_create`, `tile_destroy`
+and the math operations in uniform control flow with the same handles and
+compiler-uniform dimensions. Pass the entry point's `ctx` unchanged.
+The math operations synchronize workgroup memory on entry
+and exit. Each lane can call `tile_read` and `tile_write` independently.
+Between element accesses by different lanes to the same location, use
+`workgroupBarrier()` if either access writes.
 
-All lanes call in uniform control flow with the same regions and positive
-dimensions. Use values the compiler recognizes as uniform, such as
-allocations from `scratch_acquire` and dimensions from a uniform buffer.
-Pass the entry point's `ctx` unchanged. The calls synchronize workgroup
-memory on entry and exit, so you can pass results directly to the next
-operation.
-
-For example, given a symmetric positive definite matrix `a` and right-hand
-sides `b`, solve $`A X = B`$ in place. The factor must meet the
+For a symmetric positive definite matrix `a` and right-hand sides `b`,
+solve $`A X = B`$ in place. The factor must meet the
 [triangular solver's bounds](lib/collectives.md#module-collectivestile_solve)
 on diagonal values.
 
 ```wesl
+import nibe_gpu::collectives::tile::WorkgroupTile;
 import nibe_gpu::collectives::tile_cholesky::tile_cholesky;
 import nibe_gpu::collectives::tile_solve::{tile_solve_lower, tile_solve_lower_transpose};
-import workgroup::arena::Allocation;
 import workgroup::context::WorkgroupContext;
 
-fn solve(a: Allocation, b: Allocation, n: u32, r: u32, ctx: WorkgroupContext) -> bool {
-    if !tile_cholesky(a, n, ctx) { return false; }
-    tile_solve_lower(a, b, n, r, ctx);
-    tile_solve_lower_transpose(a, b, n, r, ctx);
+fn solve(a: WorkgroupTile, b: WorkgroupTile, ctx: WorkgroupContext) -> bool {
+    if !tile_cholesky(a, ctx) { return false; }
+    tile_solve_lower(a, b, ctx);
+    tile_solve_lower_transpose(a, b, ctx);
     return true;
 }
 ```
 
 The success flag is uniform across the workgroup. A nonpositive computed
 pivot leaves a partial factor in `a` and the original right-hand sides in
-`b`. In either case, release stack allocations in reverse order once you
-finish using them.
+`b`. The caller still owns both tiles. The
+[complete compute shader](https://github.com/phayes/nibe/blob/master/tests/shaders/workgroup_tiles.wesl)
+reads the dimensions from a uniform buffer and frees the tiles after the solve.
+It leaves the output untouched if creation or factorization fails. To
+distinguish a fresh solution from stale output on the host, have one lane
+write a success flag to a storage buffer on every run. Only pool exhaustion
+records a scratch shortfall. Invalid dimensions and failed pivots do not.
+
+### Caller-owned storage
+
+For an existing workgroup array, use
+[`RawWorkgroupTile(first, rows, columns)`](lib/collectives.md#module-collectivesrawtile)
+and pass a pointer to your `array<u32, SCRATCH_SIZE>` before the tile
+descriptors to the matching `collectives::raw` operations. Each `f32`
+occupies one word at `first + row * columns + column`, with no row padding.
+For example, two 4 × 8 planes fit in 64 words.
+
+```wesl
+import nibe_gpu::collectives::raw::tile::RawWorkgroupTile;
+import nibe_gpu::collectives::raw::tile_fft::tile_fft;
+import workgroup::context::WorkgroupContext;
+import workgroup::scratch::SCRATCH_SIZE;
+
+var<workgroup> pool: array<u32, SCRATCH_SIZE>;
+
+fn spectrum(ctx: WorkgroupContext) {
+    // The caller has already populated both planes in pool.
+    let re = RawWorkgroupTile(0u, 4u, 8u);
+    let im = RawWorkgroupTile(32u, 4u, 8u);
+    tile_fft(&pool, re, im, ctx);
+}
+```
+
+Keep each region live for the duration of the call. To borrow a default
+tile in a raw operation, pass `&scratch` and `tile_view(tile)`. The view
+expires when you destroy its owner. Both interfaces require
+[`unrestricted_pointer_parameters`](#compiler-support).
 
 ## Dispatch helpers
 
