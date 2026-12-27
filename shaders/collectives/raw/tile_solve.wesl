@@ -4,29 +4,30 @@
 //! with two calls on the same initialized regions.
 //!
 //! ```wesl
-//! tile_solve_lower(&pool, l, b, n, r, ctx);
-//! tile_solve_lower_transpose(&pool, l, b, n, r, ctx);
+//! tile_solve_lower(&pool, l, b, ctx);
+//! tile_solve_lower_transpose(&pool, l, b, ctx);
 //! ```
 //!
 //! ### Shared contract
 //!
 //! Compute stage only. Requires `unrestricted_pointer_parameters`.
 //! Every lane of any workgroup size calls in the same
-//! order in uniform control flow with its entry-point `ctx`. Pass the same
-//! pool and workgroup-uniform regions and dimensions. Use constants, uniform
-//! buffers or `workgroupUniformLoad` for dimensions.
+//! order in uniform control flow with the entry point's unchanged `ctx`.
+//! Pass the same pool and compiler-uniform tiles. Use constants, uniform
+//! buffers or `workgroupUniformLoad` for offsets and dimensions.
 //!
-//! For positive `n` and `r`, borrow disjoint live regions in `pool` for the
-//! `n × n` factor `a` and `n × r` right-hand sides `b`. They need at least
-//! `n * n` and `n * r` words respectively. Products must fit in `u32`, with
-//! `length <= SCRATCH_SIZE` and `first <= SCRATCH_SIZE - length` for each.
+//! Pass disjoint live tiles in `pool`. The factor `a` must be square with
+//! `n` rows. The right-hand sides `b` must have `n` rows and `r` columns,
+//! one per right-hand side. Both dimensions must be positive. Each tile's
+//! `rows * columns` must fit in `SCRATCH_SIZE`, with
+//! `first <= SCRATCH_SIZE - rows * columns`.
 //! Store each `f32` as one bitcast `u32` at `first + row * columns + column`.
 //! Initialize the specified triangle including the diagonal and all of `b`.
 //! The other triangle is ignored. The factor stays unchanged.
 //!
 //! Entry and exit barriers order prior writes and make the solution visible
 //! to every lane before either region can be reused. No extra scratch is
-//! needed and both allocations remain with the caller.
+//! needed and both tiles remain with the caller.
 //!
 //! The named triangle and all right-hand sides must satisfy the library-wide
 //! `f32` input limits. Diagonal magnitudes must be in the range `2^-60` to `2^60`,
@@ -37,21 +38,21 @@
 //! to grow with cancellation and ill-conditioning. No singularity check or
 //! fixed relative error bound is provided.
 
-import workgroup::arena::Allocation;
+import nibe_gpu::collectives::raw::tile::RawWorkgroupTile;
 import workgroup::context::{WORKGROUP_SIZE, WorkgroupContext, require_workgroup_config};
 import workgroup::scratch::SCRATCH_SIZE;
 
 fn solve(
     pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
-    a: Allocation,
-    b: Allocation,
-    n: u32,
-    r: u32,
+    a: RawWorkgroupTile,
+    b: RawWorkgroupTile,
     forward: bool,
     transposed: bool,
     ctx: WorkgroupContext,
 ) {
     require_workgroup_config();
+    let n = a.rows;
+    let r = b.columns;
     workgroupBarrier();
     for(var step = 0u; step < n; step++) {
         let remaining = n - step - 1u;
@@ -83,13 +84,11 @@ fn solve(
 /// applies. This collective borrows `n * n + n * r` words in `pool`.
 public fn tile_solve_lower(
     pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
-    a: Allocation,
-    b: Allocation,
-    n: u32,
-    r: u32,
+    a: RawWorkgroupTile,
+    b: RawWorkgroupTile,
     ctx: WorkgroupContext,
 ) {
-    solve(pool, a, b, n, r, true, false, ctx);
+    solve(pool, a, b, true, false, ctx);
 }
 
 /// Overwrites `b` with the solution using the upper triangle
@@ -97,13 +96,11 @@ public fn tile_solve_lower(
 /// applies. This collective borrows `n * n + n * r` words in `pool`.
 public fn tile_solve_upper(
     pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
-    a: Allocation,
-    b: Allocation,
-    n: u32,
-    r: u32,
+    a: RawWorkgroupTile,
+    b: RawWorkgroupTile,
     ctx: WorkgroupContext,
 ) {
-    solve(pool, a, b, n, r, false, false, ctx);
+    solve(pool, a, b, false, false, ctx);
 }
 
 /// Overwrites `b` with the solution using the transpose of the lower triangle
@@ -111,11 +108,9 @@ public fn tile_solve_upper(
 /// applies. This collective borrows `n * n + n * r` words in `pool`.
 public fn tile_solve_lower_transpose(
     pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
-    a: Allocation,
-    b: Allocation,
-    n: u32,
-    r: u32,
+    a: RawWorkgroupTile,
+    b: RawWorkgroupTile,
     ctx: WorkgroupContext,
 ) {
-    solve(pool, a, b, n, r, false, true, ctx);
+    solve(pool, a, b, false, true, ctx);
 }

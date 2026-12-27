@@ -41,8 +41,8 @@ fn test_tile_composition(ctx: WorkgroupContext) -> bool {
                 tile_write(x, i / n, i % n, rhs[i]);
             }
         }
-        tile_solve_lower(a.region, x.region, n, n, ctx);
-        tile_solve_lower_transpose(a.region, x.region, n, n, ctx);
+        tile_solve_lower(a, x, ctx);
+        tile_solve_lower_transpose(a, x, ctx);
         tile_fft(x, y, ctx);
 
         // The four bins are the sums and differences along each axis.
