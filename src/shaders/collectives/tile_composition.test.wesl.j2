@@ -30,7 +30,7 @@ fn test_tile_composition(ctx: WorkgroupContext) -> bool {
             tile_write(y, i / n, i % n, right[i]);
         }
     }
-    tile_multiply(x.region, y.region, a.region, n, n, n, ctx);
+    tile_multiply(x, y, a, ctx);
 
     // Solve A X = B for X = [[1, 2], [-1, 3]]. Keep Y for the imaginary plane.
     var ok = false;

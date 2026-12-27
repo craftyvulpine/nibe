@@ -6,7 +6,7 @@
 //!
 //! ```wesl
 //! import nibe_gpu::collectives::raw::tile_multiply::tile_multiply;
-//! import workgroup::arena::Allocation;
+//! import nibe_gpu::collectives::raw::tile::RawWorkgroupTile;
 //! import workgroup::context::WorkgroupContext;
 //! import workgroup::scratch::SCRATCH_SIZE;
 //!
@@ -19,24 +19,27 @@
 //!         pool[2] = bitcast<u32>(3.0);
 //!         pool[3] = bitcast<u32>(4.0);
 //!     }
-//!     tile_multiply(&pool, Allocation(0u, 2u), Allocation(2u, 2u),
-//!                   Allocation(4u, 1u), 1u, 2u, 1u, ctx);
+//!     let a = RawWorkgroupTile(0u, 1u, 2u);
+//!     let b = RawWorkgroupTile(2u, 2u, 1u);
+//!     let c = RawWorkgroupTile(4u, 1u, 1u);
+//!     tile_multiply(&pool, a, b, c, ctx);
 //!     return bitcast<f32>(pool[4]);
 //! }
 //! ```
 
-import workgroup::arena::Allocation;
+import nibe_gpu::collectives::raw::tile::RawWorkgroupTile;
 import workgroup::context::{WORKGROUP_SIZE, WorkgroupContext, require_workgroup_config};
 import workgroup::scratch::SCRATCH_SIZE;
 
 /// Overwrites `c` (m × n) with the product of `a` (m × k) and `b` (k × n).
-/// Both inputs are preserved.
+/// The shapes must match as shown, with positive dimensions. Both inputs
+/// are preserved.
 ///
 /// Compute-stage workgroup collective for any workgroup size. All lanes call
-/// in uniform control flow with the same pool, regions and positive dimensions.
+/// in uniform control flow with the same pool and compiler-uniform tiles.
 /// Pass the entry point’s `ctx` unchanged. Requires `unrestricted_pointer_parameters`.
 ///
-/// Borrow three disjoint live regions of `pool` with at least `m * k`, `k * n`
+/// Pass three disjoint live tiles in `pool` of `m * k`, `k * n`
 /// and `m * n` words respectively. Each length must fit in `SCRATCH_SIZE`
 /// with `first <= SCRATCH_SIZE - length`. Store each row-major `f32` as a
 /// bitcast `u32` at `first + row * columns + column`, without padding.
@@ -50,15 +53,15 @@ import workgroup::scratch::SCRATCH_SIZE;
 /// Cancellation can cause large relative error.
 public fn tile_multiply(
     pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
-    a: Allocation,
-    b: Allocation,
-    c: Allocation,
-    m: u32,
-    k: u32,
-    n: u32,
+    a: RawWorkgroupTile,
+    b: RawWorkgroupTile,
+    c: RawWorkgroupTile,
     ctx: WorkgroupContext,
 ) {
     require_workgroup_config();
+    let m = a.rows;
+    let k = a.columns;
+    let n = b.columns;
     workgroupBarrier();
     for(var i = ctx.index; i < m * n; i += WORKGROUP_SIZE) {
         let row_start = a.first + (i / n) * k;

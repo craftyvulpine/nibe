@@ -1,91 +1,121 @@
+import nibe_gpu::collectives::tile::{tile_create, tile_destroy, tile_ok, tile_read, tile_write};
+import nibe_gpu::collectives::raw::tile::{
+    RawWorkgroupTile, tile_read as raw_read, tile_write as raw_write,
+};
 import nibe_gpu::collectives::tile_multiply::tile_multiply;
 import nibe_gpu::collectives::raw::tile_multiply::tile_multiply as raw_tile_multiply;
-import workgroup::arena::{Allocation, allocation_ok};
 import workgroup::context::{WORKGROUP_SIZE, WorkgroupContext};
-import workgroup::scratch::{SCRATCH_SIZE, scratch, scratch_acquire, scratch_release};
+import workgroup::scratch::{SCRATCH_SIZE, SCRATCH_POOL_BLOCK_WORDS, scratch};
+{% from "testing/tiles.j2" import create_tiles, destroy_tiles %}
+{% set tiles = [("a", "3u", "5u"), ("b", "5u", "2u"), ("c", "3u", "2u"), ("d", "2u", "5u")] %}
 
 var<workgroup> pool: array<u32, SCRATCH_SIZE>;
 
 {% for words in ["scratch", "pool"] %}
-{% set multiply = "raw_tile_multiply(&pool, " if words == "pool" else "tile_multiply(" %}
+{% set raw = words == "pool" %}
+{% set read = "raw_read(&pool, " if raw else "tile_read(" %}
+{% set write = "raw_write(&pool, " if raw else "tile_write(" %}
+{% set multiply = "raw_tile_multiply(&pool, " if raw else "tile_multiply(" %}
 
 // Every product and partial sum is exactly representable.
-fn check_{{ words }}(base: u32, ctx: WorkgroupContext) -> vec4<bool> {
-    let a = Allocation(base + 1u, 15u);
-    let b = Allocation(base + 17u, 10u);
-    let c = Allocation(base + 28u, 6u);
+{% if raw %}
+@pipeline_override(SCRATCH_SIZE, 35u)
+{% else %}
+@pipeline_override(SCRATCH_SIZE, 48u)
+@pipeline_override(SCRATCH_POOL_BLOCK_WORDS, 4u)
+{% endif %}
+@expects(vec4<bool>(true))
+fn test_tile_multiply_{{ words }}(ctx: WorkgroupContext) -> vec4<bool> {
+    {% if raw %}
+    let a = RawWorkgroupTile(1u, 3u, 5u);
+    let b = RawWorkgroupTile(17u, 5u, 2u);
+    let c = RawWorkgroupTile(28u, 3u, 2u);
+    let guards = array<u32, 4>(0u, 16u, 27u, 34u);
+    {% else %}
+    {{ create_tiles(tiles, "vec4<bool>(false)") }}
+    // Guard the first padding word after each tile.
+    let guards = array<u32, 4>(a.region.first + 15u, b.region.first + 10u,
+                               c.region.first + 6u, d.region.first + 10u);
+    let factor = array(2.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, -1.0f);
+    for (var i = ctx.index; i < 10u; i += WORKGROUP_SIZE) {
+        tile_write(d, i / 5u, i % 5u, factor[i]);
+    }
+    {% endif %}
     let left = array<f32, 15>(
         1.0, -2.0, 3.0, 0.0, 0.5,
         -1.0, 4.0, 0.0, 2.0, -3.0,
         2.0, 1.0, -1.0, 3.0, 2.0,
     );
     let right = array<f32, 10>(2.0, 1.0, -1.0, 3.0, 4.0, -2.0, 3.0, 2.0, -2.0, 4.0);
-    let guards = array<u32, 4>(0u, 16u, 27u, 34u);
     if ctx.index == 0u {
         for (var i = 0u; i < 4u; i++) {
-            {{ words }}[base + guards[i]] = 0xdeadbeefu;
+            {{ words }}[guards[i]] = 0xdeadbeefu;
         }
     }
     for (var i = ctx.index; i < 15u; i += WORKGROUP_SIZE) {
-        {{ words }}[a.first + i] = bitcast<u32>(left[i]);
+        {{ write }}a, i / 5u, i % 5u, left[i]);
         if i < 10u {
-            {{ words }}[b.first + i] = bitcast<u32>(right[i]);
+            {{ write }}b, i / 2u, i % 2u, right[i]);
         }
     }
-    {{ multiply }}a, b, c, 3u, 5u, 2u, ctx);
+    {{ multiply }}a, b, c, ctx);
 
     let expected = array<f32, 6>(15.0, -9.0, 6.0, 3.0, 4.0, 21.0);
     var product_ok = true;
     var inputs_ok = true;
     for (var i = 0u; i < 15u; i++) {
-        inputs_ok &= bitcast<f32>({{ words }}[a.first + i]) == left[i];
+        inputs_ok &= {{ read }}a, i / 5u, i % 5u) == left[i];
         if i < 10u {
-            inputs_ok &= bitcast<f32>({{ words }}[b.first + i]) == right[i];
+            inputs_ok &= {{ read }}b, i / 2u, i % 2u) == right[i];
         }
         if i < 6u {
-            product_ok &= bitcast<f32>({{ words }}[c.first + i]) == expected[i];
+            product_ok &= {{ read }}c, i / 2u, i % 2u) == expected[i];
         }
     }
 
-    // Reuse the first output as input and overwrite just the first word of a.
-    {{ multiply }}c, b, a, 1u, 1u, 1u, ctx);
-    let reused = bitcast<f32>({{ words }}[a.first]) == 30.0
-        && bitcast<f32>({{ words }}[a.first + 1u]) == -2.0;
+    {% if raw %}
+    // Reinterpret the first words as scalars. Only a[0, 0] should change.
+    raw_tile_multiply(&pool, RawWorkgroupTile(28u, 1u, 1u),
+                      RawWorkgroupTile(17u, 1u, 1u), RawWorkgroupTile(1u, 1u, 1u), ctx);
+    let reused = raw_read(&pool, a, 0u, 0u) == 30.0 && raw_read(&pool, a, 0u, 1u) == -2.0;
+    {% else %}
+    // Reuse the product as input. Each row (x, y) becomes (2x, y, x, y, -y).
+    tile_multiply(c, d, a, ctx);
+    let second = array<f32, 15>(
+        30.0, -9.0, 15.0, -9.0, 9.0,
+        12.0, 3.0, 6.0, 3.0, -3.0,
+        8.0, 21.0, 4.0, 21.0, -21.0,
+    );
+    var reused = true;
+    for (var i = 0u; i < 15u; i++) {
+        reused &= tile_read(a, i / 5u, i % 5u) == second[i];
+    }
+    {% endif %}
     var intact = true;
     for (var i = 0u; i < 4u; i++) {
-        intact &= {{ words }}[base + guards[i]] == 0xdeadbeefu;
+        intact &= {{ words }}[guards[i]] == 0xdeadbeefu;
     }
-    return vec4(product_ok, inputs_ok, reused, intact);
-}
-
-@pipeline_override(SCRATCH_SIZE, 35u)
-@expects(vec4<bool>(true))
-fn test_tile_multiply_{{ words }}(ctx: WorkgroupContext) -> vec4<bool> {
-    {% if words == "scratch" %}
-    let parent = scratch_acquire(35u, ctx);
-    if !allocation_ok(parent) { return vec4<bool>(false); }
-    var result = check_scratch(parent.first, ctx);
-    result.w &= scratch_release(parent, ctx);
-    return result;
-    {% else %}
-    return check_pool(0u, ctx);
+    {% if not raw %}
+    {{ destroy_tiles(tiles) }}
+    intact &= destroyed;
     {% endif %}
+    return vec4(product_ok, inputs_ok, reused, intact);
 }
 {% endfor %}
 
 // A[r,t] = r + t and B[t,c] = t - c. For t = 0..7, the sum of t is 28
 // and the sum of its squares is 140. All arithmetic is exact in f32.
-@pipeline_override(SCRATCH_SIZE, 192u)
+@pipeline_override(SCRATCH_SIZE, 193u)
 @expects(true)
 fn test_tile_multiply_cross_lane_8x8(ctx: WorkgroupContext) -> bool {
     for (var i = ctx.index; i < 64u; i += WORKGROUP_SIZE) {
         let row = f32(i / 8u);
         let col = f32(i % 8u);
-        pool[i] = bitcast<u32>(row + col);
-        pool[64u + i] = bitcast<u32>(row - col);
+        pool[1u + i] = bitcast<u32>(row + col);
+        pool[65u + i] = bitcast<u32>(row - col);
     }
-    raw_tile_multiply(&pool, Allocation(0u, 64u), Allocation(64u, 64u),
-                      Allocation(128u, 64u), 8u, 8u, 8u, ctx);
+    raw_tile_multiply(&pool, RawWorkgroupTile(1u, 8u, 8u), RawWorkgroupTile(65u, 8u, 8u),
+                      RawWorkgroupTile(129u, 8u, 8u), ctx);
 
     // Swap the two halves so 32-lane subgroups read each other's outputs.
     var ok = true;
@@ -94,7 +124,7 @@ fn test_tile_multiply_cross_lane_8x8(ctx: WorkgroupContext) -> bool {
         let r = f32(index / 8u);
         let c = f32(index % 8u);
         let expected = 140.0 + 28.0 * (r - c) - 8.0 * r * c;
-        ok &= bitcast<f32>(pool[128u + index]) == expected;
+        ok &= bitcast<f32>(pool[129u + index]) == expected;
     }
     return ok;
 }
