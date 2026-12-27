@@ -59,7 +59,7 @@ fn test_tile_composition(ctx: WorkgroupContext) -> bool {
         }
         tile_solve_lower(a.region, x.region, n, n, ctx);
         tile_solve_lower_transpose(a.region, x.region, n, n, ctx);
-        tile_fft(x.region, y.region, n, n, ctx);
+        tile_fft(x, y, ctx);
 
         // The four bins are the sums and differences along each axis.
         // Allow accumulated rounding through the factor and both solves.

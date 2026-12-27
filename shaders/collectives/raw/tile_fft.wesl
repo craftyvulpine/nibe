@@ -6,7 +6,7 @@
 //! 64 words, remove the mean of a 4 × 8 tile by clearing its DC bin.
 //!
 //! ```wesl
-//! import workgroup::arena::Allocation;
+//! import nibe_gpu::collectives::raw::tile::RawWorkgroupTile;
 //! import workgroup::scratch::SCRATCH_SIZE;
 //! import workgroup::context::WorkgroupContext;
 //! import nibe_gpu::collectives::raw::tile_fft::{tile_fft, inverse_tile_fft};
@@ -14,20 +14,20 @@
 //! var<workgroup> pool: array<u32, SCRATCH_SIZE>;
 //!
 //! fn remove_mean(ctx: WorkgroupContext) {
-//!     let re = Allocation(0u, 32u);
-//!     let im = Allocation(32u, 32u);
-//!     tile_fft(&pool, re, im, 4u, 8u, ctx);
+//!     let re = RawWorkgroupTile(0u, 4u, 8u);
+//!     let im = RawWorkgroupTile(32u, 4u, 8u);
+//!     tile_fft(&pool, re, im, ctx);
 //!     if ctx.index == 0u {
 //!         pool[0] = 0u;
 //!         pool[32] = 0u;
 //!     }
-//!     inverse_tile_fft(&pool, re, im, 4u, 8u, ctx);
+//!     inverse_tile_fft(&pool, re, im, ctx);
 //! }
 //! ```
 
 import workgroup::context::{WORKGROUP_SIZE, WorkgroupContext, require_workgroup_config};
 import workgroup::scratch::SCRATCH_SIZE;
-import workgroup::arena::Allocation;
+import nibe_gpu::collectives::raw::tile::RawWorkgroupTile;
 import nibe_gpu::math::complex::{complex_mul_vec2f, complex_root_of_unity_pow2};
 
 /// Replaces the real and imaginary planes in `pool` with their unscaled
@@ -35,13 +35,12 @@ import nibe_gpu::math::complex::{complex_mul_vec2f, complex_root_of_unity_pow2};
 /// with phase $`-2\pi(ru/\mathrm{rows} + cv/\mathrm{columns})`$ radians.
 /// Both axes start at frequency zero and wrap in increasing index order.
 ///
-/// Use positive powers of two for `rows` and `columns`. A length of one
-/// leaves that axis unchanged. Reserve two live, disjoint regions in
-/// `pool`, one per plane. Each must satisfy `rows * columns <= region.length`,
-/// `region.length <= SCRATCH_SIZE` and `region.first <= SCRATCH_SIZE - region.length`
-/// in mathematical integers. Initialize each component as a bitcast `f32`
-/// at word `region.first + r * columns + c`. Output uses the same layout.
-/// The call borrows only those words and allocates and releases nothing.
+/// Supply two live, disjoint [`nibe_gpu::collectives::raw::tile::RawWorkgroupTile`]
+/// regions in `pool` with the same shape. Both dimensions must be positive
+/// powers of two. A length of one leaves that axis unchanged. Initialize
+/// each component as a bitcast `f32` at word `first + r * columns + c`.
+/// Output uses the same layout. The caller retains both regions.
+/// The transform borrows only those words and allocates nothing.
 ///
 /// Compute stage only. All lanes of any workgroup size must call in
 /// uniform control flow with identical arguments except for the unchanged
@@ -55,13 +54,11 @@ import nibe_gpu::math::complex::{complex_mul_vec2f, complex_root_of_unity_pow2};
 /// Cancellation can leave little relative accuracy in small components.
 public fn tile_fft(
     pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
-    real: Allocation,
-    imag: Allocation,
-    rows: u32,
-    columns: u32,
+    real: RawWorkgroupTile,
+    imag: RawWorkgroupTile,
     ctx: WorkgroupContext,
 ) {
-    transform(pool, real.first, imag.first, rows, columns, false, ctx);
+    transform(pool, real.first, imag.first, real.rows, real.columns, false, ctx);
 }
 
 /// Replaces the frequency planes in `pool` with complex samples. Uses
@@ -70,13 +67,11 @@ public fn tile_fft(
 /// [`tile_fft`] apply, with rounding error scaled by the same divisor.
 public fn inverse_tile_fft(
     pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
-    real: Allocation,
-    imag: Allocation,
-    rows: u32,
-    columns: u32,
+    real: RawWorkgroupTile,
+    imag: RawWorkgroupTile,
     ctx: WorkgroupContext,
 ) {
-    transform(pool, real.first, imag.first, rows, columns, true, ctx);
+    transform(pool, real.first, imag.first, real.rows, real.columns, true, ctx);
 }
 
 fn read_cell(pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>, re: u32, im: u32, i: u32) -> vec2f {
