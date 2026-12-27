@@ -1,6 +1,6 @@
-//! Compute how much light crosses a medium without being absorbed or
-//! scattered. The optical depth along a ray is the integral of its extinction
-//! coefficient over distance. Optical depths add across adjacent segments.
+//! Compute transmission and scattering in a medium. The optical depth
+//! along a ray is the integral of its extinction coefficient over distance.
+//! Optical depths add across adjacent segments.
 //!
 //! For constant extinction, multiply the coefficient in inverse metres by
 //! the distance in metres. In this example, `background` is the radiance
@@ -32,6 +32,7 @@
 //! to get the distance from its start. Otherwise subtract the segment's
 //! optical depth and continue. Reaching the end means the ray escaped.
 
+import nibe_gpu::math::consts::frac_1_pi;
 import nibe_gpu::math::float::stable::{expm1_f32, log1p_f32};
 
 /// Probabilities for a ray entering a segment of a medium. Use each field
@@ -90,4 +91,42 @@ public fn beer_lambert(optical_depth: f32) -> MediumWeights {
 @must_use
 public fn optical_depth_from_opacity(opacity: f32) -> f32 {
     return -log1p_f32(-opacity);
+}
+
+/// Returns the fraction of scattered light per steradian given by the
+/// Henyey–Greenstein phase function. It integrates to 1 over the sphere.
+/// The density per steradian can exceed 1. Apply scattering albedo separately.
+///
+/// `cos_theta` is the cosine between incoming and outgoing directions of
+/// light travel. A value of 1 means light continues straight ahead. The
+/// function clamps the cosine to [-1, 1] to absorb dot product roundoff.
+///
+/// `anisotropy` in [-1, 1] sets the mean cosine. Positive values favour
+/// forward scattering, negative values favour backward scattering and zero
+/// gives $`1/(4\pi)`$ in every direction. At ±1 the distribution has no
+/// finite density, so each endpoint uses the nearest interior `f32` of
+/// the same sign, with magnitude 1 - 2^-24.
+///
+/// For mist that glows toward the sun, use
+/// `henyey_greenstein(dot(camera_to_sample, sample_to_sun), 0.75)`
+/// with unit directions. Both directions reverse the light's travel,
+/// so their dot product keeps the same sign.
+///
+/// Relative error is at most 2^-19 in source order for the supplied
+/// cosine. [Fast math on Metal](../known_issues.md#fast-math-on-metal)
+/// may reassociate terms and lose precision near a peak. Rounding the
+/// cosine itself by one `f32` step near a sharp peak can change the
+/// density by orders of magnitude.
+@must_use
+public fn henyey_greenstein(cos_theta: f32, anisotropy: f32) -> f32 {
+    let g = min(abs(anisotropy), 0.999999940395355224609375);
+    let cosine = clamp(cos_theta, -1.0, 1.0);
+    let aligned = select(cosine, -cosine, anisotropy < 0.0);
+
+    // Factor 1 - g² and form 1 + g² - 2g * aligned without cancellation.
+    // Divide by d (at least 2^-48) before applying the remaining half power.
+    let gap = 1.0 - g;
+    let d = gap * gap + 2.0 * g * (1.0 - aligned);
+    let scale = (0.25 * frac_1_pi) * gap * (1.0 + g);
+    return (scale / d) * inverseSqrt(d);
 }
