@@ -3,18 +3,18 @@
 //! and at least five words, reserve words 1 through 4 for this tile.
 //!
 //! ```wesl
-//! let region = Allocation(1u, 4u);
+//! let a = RawWorkgroupTile(1u, 2u, 2u);
 //! if ctx.index == 0u {
 //!     pool[1] = bitcast<u32>(4.0);
 //!     pool[3] = bitcast<u32>(2.0);
 //!     pool[4] = bitcast<u32>(10.0);
 //! }
-//! if tile_cholesky(&pool, region, 2u, ctx) {
+//! if tile_cholesky(&pool, a, ctx) {
 //!     let last_diagonal = bitcast<f32>(pool[4]); // Approximately 3.
 //! }
 //! ```
 
-import workgroup::arena::Allocation;
+import nibe_gpu::collectives::raw::tile::RawWorkgroupTile;
 import workgroup::context::{WORKGROUP_SIZE, WorkgroupContext, require_workgroup_config};
 import workgroup::scratch::SCRATCH_SIZE;
 
@@ -23,10 +23,10 @@ import workgroup::scratch::SCRATCH_SIZE;
 /// Only the lower triangle, including the diagonal, supplies input.
 /// The strict upper triangle is neither read nor written.
 ///
-/// Borrow an exclusive live `region` in `pool` with positive order `n`,
-/// `n * n <= region.length <= SCRATCH_SIZE` and
-/// `region.first <= SCRATCH_SIZE - region.length` without overflow.
-/// Store each `f32` as a bitcast word at `region.first + row * n + column`.
+/// Pass a live square tile `a` of positive order `n` in `pool`. Its words must
+/// be disjoint from other live tiles, with `n * n <= SCRATCH_SIZE` and
+/// `a.first <= SCRATCH_SIZE - n * n` without overflow.
+/// Store each `f32` as a bitcast word at `a.first + row * n + column`.
 /// No additional scratch is needed. Entry and exit barriers synchronize
 /// prior writes and subsequent reads or reuse, including on failure.
 ///
@@ -40,20 +40,20 @@ import workgroup::scratch::SCRATCH_SIZE;
 /// `f32` cancellation can spoil accuracy or change the pivot sign.
 ///
 /// Compute only. Every lane calls in the same order in uniform control flow
-/// with the same pool and compiler-uniform `region` and `n` (e.g. constants,
+/// with the same pool and compiler-uniform `a` (e.g. constants,
 /// uniform data or `workgroupUniformLoad` results). Pass `ctx` unchanged.
 /// Any configured workgroup size works. Requires `unrestricted_pointer_parameters`.
 @must_use
 public fn tile_cholesky(
     pool: ptr<workgroup, array<u32, SCRATCH_SIZE>>,
-    region: Allocation,
-    n: u32,
+    a: RawWorkgroupTile,
     ctx: WorkgroupContext,
 ) -> bool {
     require_workgroup_config();
+    let n = a.rows;
     workgroupBarrier();
     for (var k = 0u; k < n; k++) {
-        let diagonal = region.first + k * n + k;
+        let diagonal = a.first + k * n + k;
         let pivot = bitcast<f32>(workgroupUniformLoad(&(*pool)[diagonal]));
         if pivot <= 0.0 {
             workgroupBarrier();
@@ -67,17 +67,17 @@ public fn tile_cholesky(
             (*pool)[diagonal] = bitcast<u32>(root);
         }
         for (var i = k + 1u + ctx.index; i < n; i += WORKGROUP_SIZE) {
-            let at = region.first + i * n + k;
+            let at = a.first + i * n + k;
             (*pool)[at] = bitcast<u32>(bitcast<f32>((*pool)[at]) / root);
         }
         workgroupBarrier();
 
         // Each lane updates disjoint rows using the completed column.
         for (var i = k + 1u + ctx.index; i < n; i += WORKGROUP_SIZE) {
-            let row = region.first + i * n;
+            let row = a.first + i * n;
             let x = bitcast<f32>((*pool)[row + k]);
             for (var j = k + 1u; j <= i; j++) {
-                let y = bitcast<f32>((*pool)[region.first + j * n + k]);
+                let y = bitcast<f32>((*pool)[a.first + j * n + k]);
                 let value = bitcast<f32>((*pool)[row + j]);
                 (*pool)[row + j] = bitcast<u32>(value - x * y);
             }
