@@ -7,9 +7,9 @@
 - [x] Split a [Morton-ordered](../lib/spatial.md#module-spatialmorton) list into
   [consecutive runs under a weight cap](../lib/device.md#module-deviceweighted_runs).
   Return the same runs at every lane count.
-- [ ] Choose the cuts by cost instead. Bisect the sorted list by surface
-  area and underfill until every part fits the cap, one level per
-  [segmented scan and reduction](../tutorial/segments.md#scan-each-row).
+- [x] Choose the cuts by [bounding-box cost](../lib/device.md#device-weighted_runs--fn-weighted_box_runs)
+  instead. Bisect the sorted list by surface area and underfill until
+  every part fits the cap.
 - [ ] Evaluate weighing cut edges in that split. It would then need a
   graph as well as positions.
 - [x] Plan a [wide tree](../lib/spatial.md#module-spatialwide_tree) with up to eight children per node over
@@ -229,7 +229,9 @@ See the [implementation plan for grid windows and convolution](ideas/grid-window
 - [x] Return the [light that rough surfaces lose to multiple scattering](../lib/light.md#module-lightggx_energy).
 - [x] [Restore that light](../lib/light.md#light-metallic_roughness--fn-metallic_roughness_brdf)
   in the metallic-roughness material.
-- [ ] Evaluate bounded sampling of visible normals.
+- [x] Leave out visible normals that can only
+  [reflect rays into the surface](../lib/light.md#light-ggx_sampling--fn-ggx_sample_reflection)
+  when sampling reflections.
 - [x] Add [Oklab and OKLCh conversions](../lib/colour.md#module-colouroklab)
   and [blend modes and compositing operators](../lib/colour.md#module-colourblend),
   including blends of translucent layers.

@@ -1999,12 +1999,33 @@ public fn radix_sort_indices(step: SortStep, keys: ptr<storage, array<u32>, read
 
 <p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/device/weighted_runs.wesl" title="View shaders/device/weighted_runs.wesl on GitHub">Source</a></p>
 
-Split weights in traversal order into the longest consecutive runs that
-fit a cap. For Morton order, sort first and supply weights in that order.
-No keys are needed. A tie fits, including any following zeros. For
-`[3, 2, 0, 4]` with cap `5`, the offsets are `[0, 3, 4]`.
-All zeros form one run even at cap zero. Cuts are independent of lane
-count. Sums are exact even when the list total exceeds `u32`.
+Split an ordered list into runs of consecutive items. The cap is the
+maximum total weight of a run. Both functions preserve the input order.
+For Morton order, sort the items first. Neither function needs the keys.
+
+
+<h3 id="device-weighted_runs-choosing-a-split">Choosing a split</h3>
+
+
+- Use [`weighted_runs`](device.md#device-weighted_runs--fn-weighted_runs) for the fewest runs. It takes three dispatches
+  and uses only the weights, so a run can span a large gap between items.
+- Use [`weighted_box_runs`](device.md#device-weighted_runs--fn-weighted_box_runs) to keep nearby items together. Supply a
+  bounding box for each item. Each level of cuts takes two dispatches
+  and can leave room in a run to avoid crossing a gap.
+
+Both functions write the same output format. If any item weighs more
+than the cap, the whole split fails. A nonempty list of zero weights
+forms one run even when the cap is zero. Weight sums are exact even
+when the total exceeds `u32`, and the cuts do not depend on lane count.
+
+
+<h3 id="device-weighted_runs-greedy-runs">Greedy runs</h3>
+
+
+[`weighted_runs`](device.md#device-weighted_runs--fn-weighted_runs) starts a new run only when adding the next item would
+exceed the cap. A full run can still take zero-weight items. For example,
+with weights `[3, 2, 0, 4]` and a cap of 5, the first run includes the
+zero and the offsets are `[0, 3, 4]`.
 
 
 <h3 id="device-weighted_runs-buffers-and-result">Buffers and result</h3>
@@ -2058,11 +2079,222 @@ The outer passes process tiles in parallel. The middle pass walks the
 tiles serially with at most nine binary search probes per tile. Account
 for this linear growth in tile count when budgeting dispatch time.
 
+
+<h3 id="device-weighted_runs-box-runs">Box runs</h3>
+
+
+[`weighted_box_runs`](device.md#device-weighted_runs--fn-weighted_box_runs) starts with the whole list as one part. Each level
+splits every part over the cap in two. A part that fits becomes a run
+and is never split again. The only guaranteed upper bound on the number
+of runs is `n`, the number of items.
+
+For the first $`2 \lceil \log_2 n \rceil`$ levels, a cut can fall between
+any two items in a part. This lets a cut isolate even a single item
+across a large gap.
+
+Later levels halve each remaining part by item count. For a part of
+$`c`$ items, each side must keep at least $`\lfloor c/2 \rfloor`$ items.
+An even count leaves just the middle cut. With an odd count, either
+side can take the extra item.
+
+At every level, the function chooses the allowed cut with the lowest
+cost.
+
+```math
+A_L W_L + A_R W_R + u \, x \, A \cdot \mathrm{cap}
+```
+
+- $`W_L`$ and $`W_R`$ are the total weights to the left and right of
+  the cut. $`W`$ is the weight of the whole part.
+- $`A_L`$, $`A_R`$ and $`A`$ are half the surface areas of the bounding
+  boxes of the left side, the right side and the whole part. For side
+  lengths $`d, e, f`$, half the surface area is $`de + ef + fd`$.
+- $`x`$ is 1 if the cut wastes a run and 0 otherwise.
+- $`u`$ is `underfill` clamped to the range 0 through $`2^{32}`$.
+
+The last term adds a penalty of $`u \, A \cdot \mathrm{cap}`$ only when
+a cut wastes a run. It uses one full run's weight regardless of the
+part's total weight. A cut that wastes a run must save more than this
+penalty in weighted area to beat one that avoids waste. In exact
+arithmetic, that is impossible when $`W \le u \cdot \mathrm{cap}`$.
+
+- At 0, only the weighted areas affect the cost. Waste still breaks ties.
+- At 0.1, the penalty is one tenth of a full run's weight times the
+  part's half-area. It matters most when only a few runs remain in a part.
+- At 1, the penalty uses a full run's weight. A large gap can still
+  justify an extra run if cutting there saves enough weighted area.
+- At $`2^{32}`$, the function avoids waste whenever an allowed cut can do so,
+  even for the largest input. If every allowed cut wastes a run, adding
+  such a large penalty can round different costs to the same `f32` value.
+  The tie rules then decide.
+
+To estimate how many runs a part needs, divide its weight by the cap
+and round up. A cut wastes a run if it increases this estimate. For
+example, with a cap of 5, the estimate for a total weight of 10 is
+two runs. Splitting it into 3 and 7 raises the estimate to three.
+
+```math
+\left\lceil W_L / \mathrm{cap} \right\rceil +
+\left\lceil W_R / \mathrm{cap} \right\rceil >
+\left\lceil W / \mathrm{cap} \right\rceil
+```
+
+For equal costs, prefer a cut that wastes no run, then the one closest
+to the middle by item count, then the lowest cut index. These tie
+rules apply even when `underfill` is 0.
+
+A box with zero surface area contributes nothing to the cost. If the
+whole part lies at one point or along a line parallel to an axis, all
+costs are zero and the tie rules alone decide. For 2D data, keep one
+coordinate constant to use rectangle areas.
+
+Weight sums and bounding boxes are exact. Costs use `f32`. The same
+input gives the same cuts at every workgroup size, with or without
+subgroups and regardless of execution order. Rounding can change the
+choice between nearly equal costs on different devices.
+
+
+<h3 id="device-weighted_runs-box-run-buffers">Box run buffers</h3>
+
+
+For `n` items, let $`t = \lceil n / 256 \rceil`$ be the number of tiles.
+Bind four disjoint storage arrays with at least the following lengths.
+All word counts must fit `u32`. Each `u32` word has 4-byte alignment
+and stride.
+
+- `weights` holds $`\max(1, n)`$ read-only `u32` weights.
+- `boxes` holds $`\max(1, n)`$ read-only
+  [`nibe_gpu::geom::box::Box_3d_f32`](geom.md#geom-box--struct-box_3d_f32) values in weight order. Each box
+  has 16-byte alignment and a 32-byte stride. Its `vec3f` corners `low`
+  and `high` start at byte offsets 0 and 16. On each axis,
+  $`\mathrm{low} \le \mathrm{high}`$ must hold. Each coordinate must
+  have magnitude at most $`2^{28}`$.
+- `work` needs $`n + 72t + 1`$ read-write `u32` words. The last word,
+  after the tile records, holds the level counter.
+- `cuts` holds $`n + 2`$ read-write `u32` words for the result.
+
+No clearing is needed. Keep all four bindings unchanged through the
+last dispatch. After each phase 1, an unfinished split has zero in
+`cuts[0]` and the number of parts still over the cap in `cuts[1]`.
+The final count and offsets use the format in "Buffers and result",
+including `[0, 0]` for empty input or failure.
+
+
+<h3 id="device-weighted_runs-box-run-dispatch-order">Box run dispatch order</h3>
+
+
+For nonempty input, dispatch [`weighted_box_runs`](device.md#device-weighted_runs--fn-weighted_box_runs) once per phase.
+
+1. Run phase 0 to prepare the tiles, then phase 1 to check the list.
+2. For each level, run phase 2 to find cuts, then phase 1 to resolve them
+   and update the counts.
+3. Run phase 3 to write the run starts. If the split is unfinished,
+   phase 3 writes nothing and leaves both counts intact.
+
+Empty input needs only phase 1. For phases 0, 2 and 3, use at least
+$`t`$ invocations each. Phase 1 needs only one workgroup.
+Extra invocations are harmless. The total invocation count in each
+dispatch must fit `u32`.
+
+There are two ways to choose the number of levels.
+
+- To avoid reading back counts, run $`3 \lceil \log_2 n \rceil`$ levels
+  for nonempty input. The final $`\lceil \log_2 n \rceil`$ levels can
+  halve even the whole list down to single items. This bound is 0 for
+  one item, 30 for 1,024 items and 60 for $`2^{20}`$ items. It never exceeds
+  96. Extra levels leave a finished split unchanged.
+- To stop early, check `cuts[0]` and `cuts[1]` after any phase 1. Stop
+  adding levels if `cuts[0]` is nonzero or `cuts[1]` is zero. Otherwise
+  run phase 2 followed by phase 1 again.
+
+Each level cuts every part over the cap, so every level makes progress.
+A list that cuts evenly needs about $`\log_2`$ of the run count. Once
+every part fits, phases 1 and 2 return without reading the items.
+
+For nonempty input, phase 0 resets the level counter. Phase 1 increments
+it after a successful initial check and after each level. Phase 2
+reads it to decide when to start halving. Keep the phases in order.
+Repeating phase 1 while the split is unfinished can start halving too
+early.
+
+Keep `n`, `cap`, `underfill`, weights and boxes fixed. Make writes to
+`work` and `cuts` visible before the next dispatch and wait for phase 3
+writes to be visible before reading the offsets. To retry or change
+the input, restart at phase 0.
+
+```wesl
+public import workgroup::context::WORKGROUP_SIZE;
+import nibe_gpu::device::weighted_runs::weighted_box_runs;
+import nibe_gpu::dispatch::linear_invocation_index;
+import nibe_gpu::geom::box::Box_3d_f32;
+
+struct Params { n: u32, cap: u32, phase: u32, underfill: f32 }
+
+@group(0) @binding(0) var<uniform> params: Params;
+@group(0) @binding(1) var<storage, read> weights: array<u32>;
+@group(0) @binding(2) var<storage, read> boxes: array<Box_3d_f32>;
+@group(0) @binding(3) var<storage, read_write> work: array<u32>;
+@group(0) @binding(4) var<storage, read_write> cuts: array<u32>;
+
+@compute @workgroup_size(WORKGROUP_SIZE)
+fn split(@builtin(workgroup_id) group: vec3u, @builtin(num_workgroups) grid: vec3u,
+         @builtin(local_invocation_index) lane: u32) {
+    let i = linear_invocation_index(group, grid, lane, WORKGROUP_SIZE);
+    weighted_box_runs(params.n, params.cap, params.underfill, params.phase, i,
+                      &weights, &boxes, &work, &cuts);
+}
+```
+
+When budgeting dispatch time, allow for three serial passes over the
+tiles in phase 1. Phases 0, 2 and 3 process tiles in parallel.
+
+<div id="device-weighted_runs--fn-weighted_box_runs"></div>
+
+### weighted_box_runs
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/device/weighted_runs.wesl#L877" title="View the first implementation of weighted_box_runs on GitHub">Source</a></p>
+
+Runs one phase of a device-wide split into consecutive runs of weight
+at most `cap`. The split favours small bounding boxes. Use [`weighted_runs`](device.md#device-weighted_runs--fn-weighted_runs)
+when the fewest runs matter most.
+
+Supply `n` weights and matching boxes in input order. Use `work` for
+temporary storage and `cuts` for the count and offsets as described in
+"Box run buffers". Keep the inputs fixed across dispatches.
+
+`underfill` controls the penalty for wasting a run. The function clamps
+it to 0 through $`2^{32}`$. Use 0 to compare weighted areas alone before
+breaking ties. Values from 0.1 to 1 increasingly favour fuller runs.
+At $`2^{32}`$, a cut wastes a run only if every allowed cut does. See "Box runs"
+for the cost and tie rules.
+
+Each invocation calls once with its zero-based linear index `i` and the
+current `phase`. Follow "Box run dispatch order" for phases 0 (prepare),
+1 (resolve), 2 (split) and 3 (emit). Other phase values do nothing.
+
+Compute stage only. Requires `unrestricted_pointer_parameters`.
+
+<div class="nibe-variants" data-family="weighted_box_runs" data-axes="">
+
+<div class="nibe-variant" data-qualified-name="nibe_gpu::device::weighted_runs::weighted_box_runs">
+
+#### `nibe_gpu::device::weighted_runs::weighted_box_runs`
+
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/device/weighted_runs.wesl#L877" title="View weighted_box_runs on GitHub">Source</a></p>
+
+```wgsl
+public fn weighted_box_runs(n: u32, cap: u32, underfill: f32, phase: u32, i: u32, weights: ptr<storage, array<u32>, read>, boxes: ptr<storage, array<Box_3d_f32>, read>, work: ptr<storage, array<u32>, read_write>, cuts: ptr<storage, array<u32>, read_write>)
+```
+
+</div>
+
+</div>
+
 <div id="device-weighted_runs--fn-weighted_runs"></div>
 
 ### weighted_runs
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/device/weighted_runs.wesl#L162" title="View the first implementation of weighted_runs on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/device/weighted_runs.wesl#L343" title="View the first implementation of weighted_runs on GitHub">Source</a></p>
 
 Performs one dispatch of the device-wide split described above.
 Pass the same item count `n` and weight limit `cap` throughout, the
@@ -2077,7 +2309,7 @@ storage layout with `cuts` as output. Compute only. Requires
 
 #### `nibe_gpu::device::weighted_runs::weighted_runs`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/device/weighted_runs.wesl#L162" title="View weighted_runs on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/device/weighted_runs.wesl#L343" title="View weighted_runs on GitHub">Source</a></p>
 
 ```wgsl
 public fn weighted_runs(n: u32, cap: u32, phase: u32, i: u32, weights: ptr<storage, array<u32>, read>, work: ptr<storage, array<u32>, read_write>, cuts: ptr<storage, array<u32>, read_write>)

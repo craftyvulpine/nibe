@@ -385,7 +385,7 @@ fn test_ggx_reflection_cells_wide() -> bool {
 }
 
 @expects(vec3<bool>(true))
-fn test_ggx_visible_normal_mean_oblique() ->vec3<bool> {
+fn test_ggx_visible_normal_mean_oblique() -> vec3<bool> {
     // Compare the mean normal with the integral of m times its density. The
     // double-precision grid error is below 0.0006. Allow 0.002 for rounding and
     // trigonometric errors as well.

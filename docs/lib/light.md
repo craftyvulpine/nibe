@@ -1433,6 +1433,9 @@ direction gives one sample of the incoming light.
 - Pick a ray with [`ggx_sample_reflection`](light.md#light-ggx_sampling--fn-ggx_sample_reflection). Multiply the light it finds by
   [`ggx_reflection_weight`](light.md#light-ggx_sampling--fn-ggx_reflection_weight) and the Fresnel term, which describes how
   reflectance varies with angle.
+- Trace only rays with `z > 0`. Some sampled rays still point into the
+  surface or along it (`z <= 0`). Count each of these as a black sample
+  when averaging the light.
 - Use the probability density from [`ggx_reflection_pdf`](light.md#light-ggx_sampling--fn-ggx_reflection_pdf) to combine these
   samples with others, such as rays aimed directly at lights.
 - GGX models a rough surface as tiny mirrors called microfacets. To sample
@@ -1441,7 +1444,11 @@ direction gives one sample of the incoming light.
 
 Sampling only microfacets visible to the viewer wastes fewer rays at shallow
 angles. This uses Dupuy and Benyoub's [spherical cap
-sampling](https://arxiv.org/abs/2306.05044) (2023).
+sampling](https://arxiv.org/abs/2306.05044) (2023). To waste fewer rays,
+[`ggx_sample_reflection`](light.md#light-ggx_sampling--fn-ggx_sample_reflection) also skips a range of microfacet orientations
+that can only reflect rays into the surface. Eto and Tokuyoshi describe
+the same bound in [Bounded VNDF Sampling for Smith-GGX
+Reflections](https://doi.org/10.1145/3610543.3626163) (2023).
 
 
 <h3 id="light-ggx_sampling-directions">Directions</h3>
@@ -1515,7 +1522,7 @@ fn glossy_bounce(ray: vec3f, normal: vec3f, f0: vec3f, alpha: f32, u: vec2f) -> 
 
 ### ggx_reflection_pdf
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L238" title="View the first implementation of ggx_reflection_pdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L305" title="View the first implementation of ggx_reflection_pdf on GitHub">Source</a></p>
 
 Returns the probability density per steradian for [`ggx_sample_reflection`](light.md#light-ggx_sampling--fn-ggx_sample_reflection)
 to choose `to_light`.
@@ -1526,19 +1533,24 @@ to choose `to_light`.
   Any sampler can supply it.
 - Set the GGX width `alpha` to a value in [$`2^{-20}`$, 4].
 
-Let $`h`$ be the unit vector halfway between the two directions. The density
-is
+For `to_light.z > 0`, let $`h`$ be the unit vector halfway between `view`
+and `to_light`. The density is
 
 ```math
-\frac{G_1(v) \, D(h)}{4 (n \cdot v)}
+\frac{G_1(v) \, D(h)}{4 (n \cdot v) \, K(v)}
 ```
 
-Even at `view.z = 0` the density stays finite. It vanishes when the half
-vector has `z` at or below 0 or the directions are exactly opposite.
+$`K(v)`$ is the fraction of visible normal samples the reflection sampler
+keeps. It lies in (0, 1] and depends only on `view.z` and `alpha`. Dividing
+by this fraction accounts for the normals the sampler skips.
 
-The sampler can choose rays below the surface. The density therefore
-integrates to 1 over the full sphere and to less than 1 above the surface
-alone.
+The density is positive above the surface and stays finite even when
+`view.z = 0`. Below the surface, only directions the sampler can choose
+have positive density. The density integrates to 1 over the whole sphere
+and can integrate to less than 1 over the upper half alone.
+
+Check for `to_light.z <= 0` before dividing by the density. Rounding can
+give a sampled ray below the surface a density of 0.
 
 Typical relative error is about 10 ULP (steps between adjacent
 floating-point values) or less. Below about `alpha = 0.1`, rounding in the
@@ -1552,7 +1564,7 @@ increase it further, as in mirror reflection at grazing angles.
 
 #### `nibe_gpu::light::ggx_sampling::ggx_reflection_pdf`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L238" title="View ggx_reflection_pdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L305" title="View ggx_reflection_pdf on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -1567,7 +1579,7 @@ public fn ggx_reflection_pdf(view: vec3f, to_light: vec3f, alpha: f32) -> f32
 
 ### ggx_reflection_weight
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L287" title="View the first implementation of ggx_reflection_weight on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L369" title="View the first implementation of ggx_reflection_weight on GitHub">Source</a></p>
 
 Returns the weight to apply to light from [`ggx_sample_reflection`](light.md#light-ggx_sampling--fn-ggx_sample_reflection) before
 multiplying by Fresnel reflectance.
@@ -1580,14 +1592,16 @@ The weight equals the specular BRDF times `n_dot_l` divided by
 [`ggx_reflection_pdf`](light.md#light-ggx_sampling--fn-ggx_reflection_pdf). Cancelling the normal distribution gives
 
 ```math
-\frac{G_2(l, v)}{G_1(v)}
+\frac{G_2(l, v)}{G_1(v)} \, K(v)
 ```
 
-where $`G_2`$ is
-[`masking_shadowing_smith_ggx`](light.md#light-brdf--fn-masking_shadowing_smith_ggx)
-and $`G_1`$ is the viewer's
-[`masking_smith_ggx`](light.md#light-brdf--fn-masking_smith_ggx). Up to
-rounding, the weight stays in [0, 1] and cannot amplify the incoming light.
+Here $`G_2`$ accounts for facets hidden from the light or the viewer
+([`masking_shadowing_smith_ggx`](light.md#light-brdf--fn-masking_shadowing_smith_ggx)).
+$`G_1`$ accounts for facets hidden from the viewer alone
+([`masking_smith_ggx`](light.md#light-brdf--fn-masking_smith_ggx)).
+$`K(v)`$ is the fraction of visible normal samples kept, as in
+[`ggx_reflection_pdf`](light.md#light-ggx_sampling--fn-ggx_reflection_pdf). Up to rounding, the weight lies in [0, 1],
+so it cannot amplify incoming light.
 
 - For `n_dot_l` at or below 0, the sample contributes no light and the
   weight is 0.
@@ -1608,7 +1622,7 @@ samplers, multiply [`specular_ggx`](light.md#light-brdf--fn-specular_ggx) by
 
 #### `nibe_gpu::light::ggx_sampling::ggx_reflection_weight`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L287" title="View ggx_reflection_weight on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L369" title="View ggx_reflection_weight on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -1623,12 +1637,17 @@ public fn ggx_reflection_weight(n_dot_l: f32, n_dot_v: f32, alpha: f32) -> f32
 
 ### ggx_sample_reflection
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L206" title="View the first implementation of ggx_sample_reflection on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L267" title="View the first implementation of ggx_sample_reflection on GitHub">Source</a></p>
 
 Returns a random unit direction to trace for light reflected towards `view`.
 
-The direction is the mirror image of `view` about a normal drawn with
-[`ggx_sample_visible_normal`](light.md#light-ggx_sampling--fn-ggx_sample_visible_normal).
+The ray can still point into the surface. Trace it only if its `z`
+component is positive.
+
+The ray reflects off a visible microfacet. The sampler skips a range of
+normals that can only direct rays into the surface. Every direction above
+the surface remains possible. With the same `u`, [`ggx_sample_visible_normal`](light.md#light-ggx_sampling--fn-ggx_sample_visible_normal)
+can pick a different normal.
 
 - Pass a unit `view` pointing towards the viewer in the local frame, with
   `view.z` in [0, 1].
@@ -1639,9 +1658,13 @@ The direction is the mirror image of `view` about a normal drawn with
 The vector points away from the surface. Use [`ggx_reflection_pdf`](light.md#light-ggx_sampling--fn-ggx_reflection_pdf) for its
 density per steradian.
 
-Rough surfaces more often give directions at or below the surface (`z` of 0
-or less). [`ggx_reflection_weight`](light.md#light-ggx_sampling--fn-ggx_reflection_weight) then returns 0. Count the sample even if
-you skip tracing the ray.
+If the result has `z <= 0`, [`ggx_reflection_weight`](light.md#light-ggx_sampling--fn-ggx_reflection_weight) returns 0. You can skip
+tracing that ray, but count it when averaging samples.
+
+- For `alpha` up to 1, at most about 6% of rays land at or below the horizon.
+  Almost none do when you look straight down or when `alpha` is 1.
+- For `alpha` above 1, the fraction can be much larger at an angle. It can
+  reach 58% at `alpha = 2` and 91% at `alpha = 4`.
 
 <div class="nibe-variants" data-family="ggx_sample_reflection" data-axes="">
 
@@ -1649,7 +1672,7 @@ you skip tracing the ray.
 
 #### `nibe_gpu::light::ggx_sampling::ggx_sample_reflection`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L206" title="View ggx_sample_reflection on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L267" title="View ggx_sample_reflection on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -1664,7 +1687,7 @@ public fn ggx_sample_reflection(view: vec3f, alpha: f32, u: vec2f) -> vec3f
 
 ### ggx_sample_visible_normal
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L138" title="View the first implementation of ggx_sample_visible_normal on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L210" title="View the first implementation of ggx_sample_visible_normal on GitHub">Source</a></p>
 
 Returns a random unit normal for a tiny mirror on the surface visible from
 `view`.
@@ -1704,7 +1727,7 @@ the normal's `z` to get the density in this case.
 
 #### `nibe_gpu::light::ggx_sampling::ggx_sample_visible_normal`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L138" title="View ggx_sample_visible_normal on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L210" title="View ggx_sample_visible_normal on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -1719,7 +1742,7 @@ public fn ggx_sample_visible_normal(view: vec3f, alpha: f32, u: vec2f) -> vec3f
 
 ### ggx_visible_normal_pdf
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L181" title="View the first implementation of ggx_visible_normal_pdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L233" title="View the first implementation of ggx_visible_normal_pdf on GitHub">Source</a></p>
 
 Returns the probability density per steradian for
 [`ggx_sample_visible_normal`](light.md#light-ggx_sampling--fn-ggx_sample_visible_normal) to sample `normal`.
@@ -1747,7 +1770,7 @@ vanishes if the normal faces away from `view` or has `z` at or below 0.
 
 #### `nibe_gpu::light::ggx_sampling::ggx_visible_normal_pdf`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L181" title="View ggx_visible_normal_pdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/ggx_sampling.wesl#L233" title="View ggx_visible_normal_pdf on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -2082,7 +2105,7 @@ multiply by
 
 ### MetallicRoughness
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L133" title="View the first implementation of MetallicRoughness on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L137" title="View the first implementation of MetallicRoughness on GitHub">Source</a></p>
 
 An opaque surface that can be a metal, a nonmetal or a blend of the two.
 
@@ -2092,7 +2115,7 @@ An opaque surface that can be a metal, a nonmetal or a blend of the two.
 
 #### `nibe_gpu::light::metallic_roughness::MetallicRoughness`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L133" title="View MetallicRoughness on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L137" title="View MetallicRoughness on GitHub">Source</a></p>
 
 ```wgsl
 public struct MetallicRoughness {
@@ -2146,7 +2169,7 @@ Fields:
 
 ### MetallicRoughnessSample
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L165" title="View the first implementation of MetallicRoughnessSample on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L169" title="View the first implementation of MetallicRoughnessSample on GitHub">Source</a></p>
 
 A reflected direction chosen by [`metallic_roughness_sample`](light.md#light-metallic_roughness--fn-metallic_roughness_sample).
 
@@ -2156,7 +2179,7 @@ A reflected direction chosen by [`metallic_roughness_sample`](light.md#light-met
 
 #### `nibe_gpu::light::metallic_roughness::MetallicRoughnessSample`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L165" title="View MetallicRoughnessSample on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L169" title="View MetallicRoughnessSample on GitHub">Source</a></p>
 
 ```wgsl
 public struct MetallicRoughnessSample {
@@ -2194,7 +2217,7 @@ Fields:
 
 ### metallic_roughness_brdf
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L298" title="View the first implementation of metallic_roughness_brdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L302" title="View the first implementation of metallic_roughness_brdf on GitHub">Source</a></p>
 
 Returns the BRDF: how strongly light from `to_light` reflects towards
 `view`, per steradian, in each colour channel.
@@ -2244,7 +2267,7 @@ error grows as the highlight narrows, to about $`2^{-10}`$ there.
 
 #### `nibe_gpu::light::metallic_roughness::metallic_roughness_brdf`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L298" title="View metallic_roughness_brdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L302" title="View metallic_roughness_brdf on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -2259,7 +2282,7 @@ public fn metallic_roughness_brdf(material: MetallicRoughness, view: vec3f, to_l
 
 ### metallic_roughness_pdf
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L358" title="View the first implementation of metallic_roughness_pdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L362" title="View the first implementation of metallic_roughness_pdf on GitHub">Source</a></p>
 
 Returns the probability density per steradian for
 [`metallic_roughness_sample`](light.md#light-metallic_roughness--fn-metallic_roughness_sample) to choose `to_light`.
@@ -2284,7 +2307,7 @@ roughness 0.
 
 #### `nibe_gpu::light::metallic_roughness::metallic_roughness_pdf`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L358" title="View metallic_roughness_pdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L362" title="View metallic_roughness_pdf on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -2299,7 +2322,7 @@ public fn metallic_roughness_pdf(material: MetallicRoughness, view: vec3f, to_li
 
 ### metallic_roughness_sample
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L386" title="View the first implementation of metallic_roughness_sample on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L390" title="View the first implementation of metallic_roughness_sample on GitHub">Source</a></p>
 
 Returns a random direction to trace for light reflected towards `view`, with
 its weight and density.
@@ -2325,7 +2348,7 @@ described by [`metallic_roughness_brdf`](light.md#light-metallic_roughness--fn-m
 
 #### `nibe_gpu::light::metallic_roughness::metallic_roughness_sample`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L386" title="View metallic_roughness_sample on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L390" title="View metallic_roughness_sample on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
