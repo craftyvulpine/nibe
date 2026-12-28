@@ -9,21 +9,21 @@
 Sample a 2D or 3D texture with a cubic filter, which gives a smoother or
 sharper enlarged image than linear filtering.
 
-Each function takes the same arguments as `textureSampleLevel` and returns
-the filtered value from one mip level. Cubic filters help when a texel
-covers several pixels. When texels are smaller than pixels, ordinary mipmapped
-sampling usually looks as good and costs less.
+Pass a texture, a linear sampler, normalised coordinates and a single mip
+level as a `u32`. Cubic filters help when a texel covers several pixels.
+When texels are smaller than pixels, ordinary mipmapped sampling usually
+looks as good and costs less.
 
 
 <h3 id="sampling-cubic-choosing-a-filter">Choosing a filter</h3>
 
 
-- [`sample_cubic_bspline`](sampling.md#sampling-cubic--fn-family-sample_cubic_bspline) blurs. The result changes smoothly and never
-  leaves the range of the texels, but even at a texel's centre it blends in
-  the neighbours. Use it for smooth fields such as fog density or soft light.
-- [`sample_catmull_rom`](sampling.md#sampling-cubic--fn-family-sample_catmull_rom) passes through the texels: at a texel's centre you
-  get that texel's value. It keeps detail, but can overshoot near sharp
-  edges. Use it to enlarge images.
+- [`sample_cubic_bspline`](sampling.md#sampling-cubic--fn-family-sample_cubic_bspline) gives a blur that stays within the texel range.
+  Prefilter first to interpolate a smooth field such as a height map.
+  The underlying spline has continuous first and second derivatives.
+- [`sample_catmull_rom`](sampling.md#sampling-cubic--fn-family-sample_catmull_rom) interpolates the original texels directly.
+  It keeps detail, but can overshoot near sharp edges. Use it to enlarge
+  images.
 
 | Function | Samples in 2D | Samples in 3D |
 | --- | --- | --- |
@@ -34,10 +34,23 @@ Some renderers use a 5-sample Catmull–Rom filter in 2D. It leaves out the
 four corner samples, so it is an approximation and its results differ
 slightly from these.
 
-The B-spline can pass through your texels if you prefilter them: replace
-them beforehand with values chosen so that the blur gives back the originals.
-Prefiltered values can lie outside the original range, so store them in a
-format that can hold them.
+
+<h3 id="sampling-cubic-interpolating-with-a-b-spline">Interpolating with a B-spline</h3>
+
+
+At a texel centre the B-spline blends three values along each axis
+with weights (1/6, 4/6, 1/6). To recover the original texel there, undo
+that blend ahead of time with
+[`prefilter_cubic_bspline`](filtering.md#filtering-bspline--fn-family-prefilter_cubic_bspline).
+Run one pass per axis on each original mip level. Set `wrap` to `true`
+on axes with `repeat` and `false` for both `clamp-to-edge` and `mirror-repeat`.
+
+Store the coefficients in a signed floating-point format such as
+`rgba16float` and sample them with [`sample_cubic_bspline`](sampling.md#sampling-cubic--fn-family-sample_cubic_bspline). Coefficients
+can grow by a factor of three per axis, and the interpolated value can
+overshoot the original range between centres. Expect some error at centres
+from prefiltering, storage and the GPU's linear filtering precision.
+For Catmull–Rom, always sample the original texture.
 
 
 <h3 id="sampling-cubic-setting-up-the-sampler-and-texture">Setting up the sampler and texture</h3>
@@ -69,6 +82,8 @@ An atlas packs several images into one texture. The address mode doesn't
 apply between them, and these filters read up to two texels past an image's
 edge. Leave a border of two texels around each image, at every mip level you
 sample, and fill it with the texels that should appear beyond the edge.
+For interpolation with a B-spline, prefilter each image separately before
+packing it and fill the border with the corresponding coefficients.
 
 
 <h3 id="sampling-cubic-precision">Precision</h3>
@@ -117,7 +132,7 @@ fn sharp_albedo(uv: vec2f, lod: f32) -> vec4f {
 
 ### sample_catmull_rom
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L221" title="View the first implementation of sample_catmull_rom on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L238" title="View the first implementation of sample_catmull_rom on GitHub">Source</a></p>
 
 Returns the value of `tex` at `uv` in mip level `level`, filtered with the
 Catmull–Rom cubic filter.
@@ -135,7 +150,7 @@ sampler's address mode applies beyond the edges.
 
 #### `nibe_gpu::sampling::cubic::sample_catmull_rom_2d`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L221" title="View sample_catmull_rom_2d on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L238" title="View sample_catmull_rom_2d on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -158,7 +173,7 @@ greater than $`-2^{15}`$ and less than $`2^{15}`$.
 
 #### `nibe_gpu::sampling::cubic::sample_catmull_rom_3d`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L286" title="View sample_catmull_rom_3d on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L303" title="View sample_catmull_rom_3d on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -184,13 +199,15 @@ greater than $`-2^{15}`$ and less than $`2^{15}`$.
 
 ### sample_cubic_bspline
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L129" title="View the first implementation of sample_cubic_bspline on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L144" title="View the first implementation of sample_cubic_bspline on GitHub">Source</a></p>
 
 Returns the value of `tex` at `uv` in mip level `level`, smoothed with the
 cubic B-spline filter.
 
-The result varies smoothly with `uv` and stays within the range of the
-texels read. It blurs: a texel's centre blends in the neighbouring texels.
+The result stays within the range of the stored texels. For a blur, pass
+the original texture. To interpolate, pass
+[prefiltered coefficients](filtering.md#filtering-bspline--fn-family-prefilter_cubic_bspline).
+The result can then overshoot the original range.
 
 Pass a sampler with linear `magFilter` and `minFilter`, a view with a
 filterable format, and a `level` below `textureNumLevels(tex)`. The
@@ -202,15 +219,15 @@ sampler's address mode applies beyond the edges.
 
 #### `nibe_gpu::sampling::cubic::sample_cubic_bspline_2d`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L129" title="View sample_cubic_bspline_2d on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L144" title="View sample_cubic_bspline_2d on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
 public fn sample_cubic_bspline_2d(tex: texture_2d<f32>, linear_sampler: sampler, uv: vec2f, level: u32) -> vec4f
 ```
 
-A texel has a weight of 4/9 in the result at its own centre. The filter
-blends 16 texels using 4 samples.
+The filter blends 16 texels using 4 samples. At an interior texel's
+centre its own weight is 4/9.
 
 `uv` runs from `0` to `1` across the texture. It may lie outside that range,
 but each component of `uv * vec2f(textureDimensions(tex, level))` must be
@@ -222,15 +239,15 @@ greater than $`-2^{15}`$ and less than $`2^{15}`$.
 
 #### `nibe_gpu::sampling::cubic::sample_cubic_bspline_3d`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L172" title="View sample_cubic_bspline_3d on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/sampling/cubic.wesl#L189" title="View sample_cubic_bspline_3d on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
 public fn sample_cubic_bspline_3d(tex: texture_3d<f32>, linear_sampler: sampler, uv: vec3f, level: u32) -> vec4f
 ```
 
-A texel has a weight of 8/27 in the result at its own centre. The filter
-blends 64 texels using 8 samples. Prefer 16-bit or floating-point formats,
+The filter blends 64 texels using 8 samples. At an interior texel's
+centre its own weight is 8/27. Prefer 16-bit or floating-point formats,
 since rounding in 8-bit blends can show in volumes.
 
 `uv` runs from `0` to `1` across the texture. It may lie outside that range,

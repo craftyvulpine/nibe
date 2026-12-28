@@ -165,8 +165,9 @@ See the [implementation plan for grid windows and convolution](ideas/grid-window
   occlusion culling.
 - [x] Add [bicubic and tricubic filtering](../lib/sampling.md#module-samplingcubic)
   with a sampler.
-- [ ] Document B-spline prefiltering and evaluate Csébfalvi’s Catmull–Rom
-  filter for checkerboard-modulated textures.
+- [x] Add [B-spline prefiltering](../lib/filtering.md#module-filteringbspline)
+  for images and volumes and [evaluate Csébfalvi’s Catmull–Rom filter](negative_results.md#texture-sampling)
+  for checkerboard-modulated textures.
 - [x] Add [Farid–Simoncelli filters, 5×5 and 3D Scharr kernels and
   per-channel gradients](../lib/filtering.md#module-filteringedge).
 - [x] [Compare direct and tiled blur passes](ideas/grid-windows-and-convolution.md#measurements)

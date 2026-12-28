@@ -46,6 +46,21 @@ at 64 points in batches. Each run did one or 16 forward and inverse pairs.
   it was noticeable in at most 3.6%. For palettes in sRGB-encoded RGB a sharp
   cut to the centre colour did pass for four of the six.
 
+## Texture sampling
+
+- [Csébfalvi’s Catmull–Rom filter](https://doi.org/10.1111/cgf.13375)
+  alternates texel signs in a checkerboard so each pair of opposite-signed
+  weights takes one linear sample. It needs 4 samples in 2D and 8 in 3D,
+  down from [9 and 27](../lib/sampling.md#module-samplingcubic). Each mip
+  needs separate modulation. Clamping, mirroring and repeating an odd length
+  break the sign pattern at the edge without padding or special handling.
+  With exact blends the filters agree. Halfway between centres, the weights
+  $`(-1,9,9,-1)/16`$ put each sample 0.1 texel from its inner texel.
+  Rounding that to 26/256 turns a constant 1 into
+  $`(5/4)(1-2\cdot26/256)=255/256`$ per axis, about 0.9922 in 2D and
+  0.9883 in 3D at cell centres. The existing filter preserves flat regions
+  under the same rounding.
+
 ## Geometry
 
 - Frustum corners from the inverse clip matrix were no more accurate than from

@@ -1200,6 +1200,197 @@ fn cubic_samples_weigh_one_texel_as_computed_by_hand() {
     }
 }
 
+/// Construct samples from known coefficients with the three centre weights.
+/// Multiples of six keep the forward calculation exact even at the edges.
+#[test]
+fn cubic_bspline_prefilter_recovers_coefficients() {
+    let (device, queue, subgroups) = pollster::block_on(open_device());
+    let info = device.adapter_info();
+    eprintln!("adapter: {} ({:?})", info.name, info.backend);
+    for mode in [false, true] {
+        if mode && !subgroups {
+            continue;
+        }
+        eprintln!("subgroups: {mode}");
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(link_fixture("texture_bspline", mode).into()),
+        });
+        // A row wider than the kernel, short axes, and a singleton at level 1.
+        for (volume, dims) in [(false, [62, 6, 1]), (true, [8, 4, 2])] {
+            let (axes, target) = if volume {
+                (3, ("coefficient_3d", 3))
+            } else {
+                (2, ("coefficient_2d", 0))
+            };
+            let size = mip_size(dims, 1);
+            let probes = every_texel(size, 1);
+            for axis in 0..axes {
+                for boundary in [Boundary::Clamped, Boundary::Wrapped] {
+                    let mut settings = [0.0; 4];
+                    settings[axis] = 1.0;
+                    settings[3] = f32::from(matches!(boundary, Boundary::Wrapped));
+                    let mut input = Vec::new();
+                    let mut expected = Vec::new();
+                    for &[x, y, z, _] in &probes {
+                        for channel in 0..4 {
+                            let at = |offset| {
+                                let mut p = [x, y, z].map(i64::from);
+                                p[axis] =
+                                    boundary_index(boundary, p[axis] + offset, size[axis].into())
+                                        .unwrap();
+                                texel_value(size, 1, p, channel) as f32 - 510.0
+                            };
+                            input.push(at(-1) + 4.0 * at(0) + at(1));
+                            expected.push(6.0 * at(0));
+                        }
+                    }
+                    let levels = [vec![0.0; 4 * dims.iter().product::<u32>() as usize], input];
+                    let view = sampled_texture(
+                        &device,
+                        &queue,
+                        volume,
+                        dims,
+                        TextureFormat::Rgba32Float,
+                        &levels,
+                    );
+                    let actual =
+                        filter_texels(&device, &queue, &shader, target, &view, &settings, &probes);
+                    assert_eq!(actual.len() * 4, expected.len());
+                    // Each input has magnitude at most 6 * 510. Allow the
+                    // documented 2^-18 of that for truncation and rounding.
+                    for (i, (&a, e)) in actual.iter().flatten().zip(expected).enumerate() {
+                        assert!(
+                            (a - e).abs() <= 3060.0 / 262144.0,
+                            "{size:?} axis {axis} {boundary:?} at {:?} channel {}: {a}, expected {e}",
+                            probes[i / 4],
+                            i % 4
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cubic_bspline_prefilter_then_sample_corner_impulse() {
+    let (device, queue, subgroups) = pollster::block_on(open_device());
+    let samplers = boundary_samplers(&device);
+    for mode in [false, true] {
+        if mode && !subgroups {
+            continue;
+        }
+        eprintln!("subgroups: {mode}");
+        let module = |name| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(link_fixture(name, mode).into()),
+            })
+        };
+        let filter = module("texture_bspline");
+        let sample = module("texture_cubic");
+        for volume in [false, true] {
+            let (axes, dims, entry, src, dst, target) = if volume {
+                (3, [3, 3, 3], "pass_3d", 3, 6, ("bspline_3d", 1))
+            } else {
+                (2, [3, 3, 1], "pass_2d", 0, 1, ("bspline_2d", 0))
+            };
+            let mut probes: Vec<_> = every_texel(dims, 0)
+                .iter()
+                .map(|&[x, y, z, _]| [x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5, 0.0])
+                .collect();
+            let mut input = vec![0.0; 4 * probes.len()];
+            input[0] = 1.0;
+            probes.extend([[1.0, 0.5, 0.5, 0.0], [0.0, 0.5, 0.5, 0.0]]);
+            let error = linear_filter_error(&device, &queue, volume);
+            for wrap in [false, true] {
+                let mut view = half_float_texture(&device, &queue, volume, dims, &input);
+                for axis in 0..axes {
+                    let next = device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: None,
+                            size: Extent3d {
+                                width: 3,
+                                height: 3,
+                                depth_or_array_layers: dims[2],
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: if volume {
+                                TextureDimension::D3
+                            } else {
+                                TextureDimension::D2
+                            },
+                            format: TextureFormat::Rgba16Float,
+                            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::STORAGE_BINDING,
+                            view_formats: &[],
+                            texture_binding_view_dimension: None,
+                        })
+                        .create_view(&Default::default());
+                    let mut settings = [0.0; 4];
+                    settings[axis] = 1.0;
+                    settings[3] = f32::from(wrap);
+                    let params = uniform(&device, &queue, &settings);
+                    dispatch(
+                        &device,
+                        &queue,
+                        &filter,
+                        entry,
+                        &[
+                            (src, BindingResource::TextureView(&view)),
+                            (dst, BindingResource::TextureView(&next)),
+                            (2, params.as_entire_binding()),
+                        ],
+                        [1, 1],
+                    );
+                    view = next;
+                }
+                let results =
+                    linear_loads(&device, &queue, &sample, target, &view, &samplers, &probes);
+                assert_eq!(results.len(), probes.len());
+                // Solving [1,4,1]/6 for [1,0,0] gives [5,-1,-1]/3 for
+                // repeat and [19,-5,1]/15 otherwise. Halfway weights are
+                // [1,23,23,1]/48. At the left edge clamp and mirror differ.
+                for (index, midpoint, edge) in [
+                    (0, 19.0 / 40.0, 37.0 / 30.0),
+                    (1, 5.0 / 8.0, 5.0 / 8.0),
+                    (2, 19.0 / 40.0, 1.2),
+                ] {
+                    if (index == 1) != wrap {
+                        continue;
+                    }
+                    let mut expected: Vec<_> = input
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|v| f64::from(v[0]))
+                        .collect();
+                    expected.extend([midpoint, edge]);
+                    // Scale the linear filter error by the largest adjacent
+                    // difference along each axis. Allow one half-float
+                    // rounding per pass as well.
+                    let (peak, delta): (f64, f64) = if wrap {
+                        (5.0 / 3.0, 2.0)
+                    } else {
+                        (19.0 / 15.0, 1.6)
+                    };
+                    let tolerance =
+                        axes as f64 * peak.powi(axes as i32 - 1) * (delta * error + peak / 1024.0);
+                    for ((result, e), p) in results.iter().zip(expected).zip(&probes) {
+                        let a = f64::from(result[index][0]);
+                        assert!(
+                            (a - e).abs() <= tolerance,
+                            "{axes}D {:?} at {p:?}: {a}, expected {e} within {tolerance}",
+                            BOUNDARIES[index]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Creates a uniform buffer holding `values`, padded with zeros to a multiple
 /// of 16 bytes.
 fn uniform(device: &wgpu::Device, queue: &wgpu::Queue, values: &[f32]) -> wgpu::Buffer {

@@ -2,19 +2,19 @@
 //! Sample a 2D or 3D texture with a cubic filter, which gives a smoother or
 //! sharper enlarged image than linear filtering.
 //!
-//! Each function takes the same arguments as `textureSampleLevel` and returns
-//! the filtered value from one mip level. Cubic filters help when a texel
-//! covers several pixels. When texels are smaller than pixels, ordinary mipmapped
-//! sampling usually looks as good and costs less.
+//! Pass a texture, a linear sampler, normalised coordinates and a single mip
+//! level as a `u32`. Cubic filters help when a texel covers several pixels.
+//! When texels are smaller than pixels, ordinary mipmapped sampling usually
+//! looks as good and costs less.
 //!
 //! ### Choosing a filter
 //!
-//! - [`sample_cubic_bspline`] blurs. The result changes smoothly and never
-//!   leaves the range of the texels, but even at a texel's centre it blends in
-//!   the neighbours. Use it for smooth fields such as fog density or soft light.
-//! - [`sample_catmull_rom`] passes through the texels: at a texel's centre you
-//!   get that texel's value. It keeps detail, but can overshoot near sharp
-//!   edges. Use it to enlarge images.
+//! - [`sample_cubic_bspline`] gives a blur that stays within the texel range.
+//!   Prefilter first to interpolate a smooth field such as a height map.
+//!   The underlying spline has continuous first and second derivatives.
+//! - [`sample_catmull_rom`] interpolates the original texels directly.
+//!   It keeps detail, but can overshoot near sharp edges. Use it to enlarge
+//!   images.
 //!
 //! | Function | Samples in 2D | Samples in 3D |
 //! | --- | --- | --- |
@@ -25,10 +25,21 @@
 //! four corner samples, so it is an approximation and its results differ
 //! slightly from these.
 //!
-//! The B-spline can pass through your texels if you prefilter them: replace
-//! them beforehand with values chosen so that the blur gives back the originals.
-//! Prefiltered values can lie outside the original range, so store them in a
-//! format that can hold them.
+//! ### Interpolating with a B-spline
+//!
+//! At a texel centre the B-spline blends three values along each axis
+//! with weights (1/6, 4/6, 1/6). To recover the original texel there, undo
+//! that blend ahead of time with
+//! [`prefilter_cubic_bspline`](nibe_gpu::filtering::bspline::prefilter_cubic_bspline).
+//! Run one pass per axis on each original mip level. Set `wrap` to `true`
+//! on axes with `repeat` and `false` for both `clamp-to-edge` and `mirror-repeat`.
+//!
+//! Store the coefficients in a signed floating-point format such as
+//! `rgba16float` and sample them with [`sample_cubic_bspline`]. Coefficients
+//! can grow by a factor of three per axis, and the interpolated value can
+//! overshoot the original range between centres. Expect some error at centres
+//! from prefiltering, storage and the GPU's linear filtering precision.
+//! For Catmull–Rom, always sample the original texture.
 //!
 //! ### Setting up the sampler and texture
 //!
@@ -56,6 +67,8 @@
 //! apply between them, and these filters read up to two texels past an image's
 //! edge. Leave a border of two texels around each image, at every mip level you
 //! sample, and fill it with the texels that should appear beyond the edge.
+//! For interpolation with a B-spline, prefilter each image separately before
+//! packing it and fill the border with the corresponding coefficients.
 //!
 //! ### Precision
 //!
@@ -110,11 +123,13 @@ import nibe_gpu::sampling::texel::{texel_to_uv_2d, texel_to_uv_3d, uv_to_texel_2
 /// Returns the value of `tex` at `uv` in mip level `level`, smoothed with the
 /// cubic B-spline filter.
 ///
-/// The result varies smoothly with `uv` and stays within the range of the
-/// texels read. It blurs: a texel's centre blends in the neighbouring texels.
+/// The result stays within the range of the stored texels. For a blur, pass
+/// the original texture. To interpolate, pass
+/// [prefiltered coefficients](nibe_gpu::filtering::bspline::prefilter_cubic_bspline).
+/// The result can then overshoot the original range.
 ///
-/// A texel has a weight of 4/9 in the result at its own centre. The filter
-/// blends 16 texels using 4 samples.
+/// The filter blends 16 texels using 4 samples. At an interior texel's
+/// centre its own weight is 4/9.
 ///
 /// Pass a sampler with linear `magFilter` and `minFilter`, a view with a
 /// filterable format, and a `level` below `textureNumLevels(tex)`. The
@@ -152,11 +167,13 @@ public fn sample_cubic_bspline_2d(
 /// Returns the value of `tex` at `uv` in mip level `level`, smoothed with the
 /// cubic B-spline filter.
 ///
-/// The result varies smoothly with `uv` and stays within the range of the
-/// texels read. It blurs: a texel's centre blends in the neighbouring texels.
+/// The result stays within the range of the stored texels. For a blur, pass
+/// the original texture. To interpolate, pass
+/// [prefiltered coefficients](nibe_gpu::filtering::bspline::prefilter_cubic_bspline).
+/// The result can then overshoot the original range.
 ///
-/// A texel has a weight of 8/27 in the result at its own centre. The filter
-/// blends 64 texels using 8 samples. Prefer 16-bit or floating-point formats,
+/// The filter blends 64 texels using 8 samples. At an interior texel's
+/// centre its own weight is 8/27. Prefer 16-bit or floating-point formats,
 /// since rounding in 8-bit blends can show in volumes.
 ///
 /// Pass a sampler with linear `magFilter` and `minFilter`, a view with a
