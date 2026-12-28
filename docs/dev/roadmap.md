@@ -226,8 +226,9 @@ See the [implementation plan for grid windows and convolution](ideas/grid-window
 - [x] Add a complete [metallic-roughness material](../lib/light.md#module-lightmetallic_roughness)
   with evaluation, sampling and densities.
 - [x] Return the [light that rough surfaces lose to multiple scattering](../lib/light.md#module-lightggx_energy).
-- [ ] Use it in the metallic-roughness material, and evaluate bounded sampling
-  of visible normals.
+- [x] [Restore that light](../lib/light.md#light-metallic_roughness--fn-metallic_roughness_brdf)
+  in the metallic-roughness material.
+- [ ] Evaluate bounded sampling of visible normals.
 - [x] Add [Oklab and OKLCh conversions](../lib/colour.md#module-colouroklab)
   and [blend modes and compositing operators](../lib/colour.md#module-colourblend),
   including blends of translucent layers.

@@ -16,6 +16,9 @@
 //! matte (diffuse) base. The highlight is
 //! [`specular_ggx`](nibe_gpu::light::brdf::specular_ggx) with
 //! [`fresnel_schlick`](nibe_gpu::light::fresnel::fresnel_schlick) reflectance.
+//! [`ggx_multiscatter_brdf`](nibe_gpu::light::ggx_energy::ggx_multiscatter_brdf)
+//! adds the light that bounces more than once between the tiny facets of a
+//! rough surface, so rough materials keep their brightness.
 //!
 //! ### Material directions
 //!
@@ -71,35 +74,30 @@
 //! }
 //! ```
 //!
-//! ### Missing light on rough surfaces
+//! ### Brightness of rough surfaces
 //!
-//! Light that bounces more than once between the tiny facets of a rough surface
-//! is left out, so rough metals look too dark. These are the fractions of light
-//! a pure white material reflects under even light from all directions. A
-//! material that lost nothing would reflect 1.
+//! Under even light from all directions, a pure white material reflects all the
+//! light it receives, to within 0.8%, at every roughness and from every view.
+//! Changing the roughness of a white material changes the shape of its
+//! highlight, not its overall brightness.
 //!
-//! | Roughness | Metal, seen head-on | Metal, average | Nonmetal, average |
-//! | --- | --- | --- | --- |
-//! | 0.3 | 0.991 | 0.977 | 0.987 |
-//! | 0.5 | 0.916 | 0.882 | 0.968 |
-//! | 0.8 | 0.555 | 0.604 | 0.944 |
-//! | 1.0 | 0.307 | 0.409 | 0.933 |
+//! Each extra bounce on a coloured metal tints the light again. A rough
+//! coloured metal therefore looks darker and more saturated than a smooth one.
 //!
-//! The averages cover all view directions, weighted by the cosine of the view
-//! angle. The nonmetal has a `dielectric_f0` of 0.04. Seen at a shallow angle, a
-//! rough nonmetal is darker than its average: at roughness 1 and a view cosine
-//! of 0.1, it reflects 0.45.
-//!
-//! The model also leaves out clear coats, sheen, anisotropic highlights and
-//! light passing through the surface.
+//! The model leaves out clear coats, sheen, anisotropic highlights and light
+//! passing through the surface.
 //!
 //! ### Matching other renderers
 //!
-//! The matte base fades to black as the view or the light nears the horizon.
-//! This keeps the material from reflecting more light than it receives, but
-//! many real matte surfaces darken less. A material made for a renderer with a
-//! brighter base, including many glTF viewers, can look darker here near the
-//! edges of curved objects.
+//! - Many renderers leave out the extra bounces, so their rough metals look
+//!   darker. At roughness 1, a white metal seen head-on then reflects only 31%
+//!   of the light. A `base_colour` brightened to make up for that will look too
+//!   bright here.
+//! - The matte base receives only the light that the highlight leaves over, so
+//!   it darkens as the view or the light nears the horizon, most of all on
+//!   smooth surfaces. A material made for a renderer with a brighter base,
+//!   including many glTF viewers, can look darker here near the edges of curved
+//!   objects.
 //!
 //! For a perfect mirror, reflect the view about the normal yourself and
 //! multiply by
@@ -107,17 +105,25 @@
 //! 0 this material still blurs the reflection slightly.
 
 import nibe_gpu::light::brdf::{diffuse_lambert_vec3f, visibility_smith_ggx};
-import nibe_gpu::light::fresnel::{fresnel_schlick_f32, fresnel_schlick_vec3f};
+import nibe_gpu::light::fresnel::fresnel_schlick_vec3f;
+import nibe_gpu::light::ggx_energy::{
+    ggx_albedo_schlick_f32,
+    ggx_albedo_schlick_vec3f,
+    ggx_base_weight_f32,
+    ggx_multiscatter_brdf_f32,
+    ggx_multiscatter_brdf_vec3f,
+    ggx_multiscatter_scale_f32,
+    ggx_multiscatter_scale_vec3f
+};
 import nibe_gpu::light::ggx_sampling::{ggx_reflection_pdf, ggx_sample_reflection};
+import nibe_gpu::math::consts::{frac_1_pi, tau};
+import nibe_gpu::math::float::stable::expm1_f32;
 import nibe_gpu::rand::sample::{cosine_hemisphere_direction, cosine_hemisphere_direction_pdf};
 
 // Smoother surfaces use this roughness, 2^-5. Its GGX width, 2^-10, is the
 // narrowest for which rounding in the directions leaves the density accurate to
 // about 0.1%.
 const min_roughness: f32 = 0.03125;
-
-// The largest `f32` below one.
-const below_one: f32 = 0.99999994;
 
 // Keep `base_colour` last in the struct. With the `vec3f` first, a module-scope
 // constant of this type can fail to compile on Metal. See "Padded struct
@@ -190,27 +196,62 @@ fn diffuse_colour(material: MetallicRoughness) -> vec3f {
     return material.base_colour * (1.0 - material.metallic);
 }
 
-// Returns the fraction of light that crosses the nonmetal's surface.
-fn transmitted(material: MetallicRoughness, cos_theta: f32) -> f32 {
-    return 1.0 - fresnel_schlick_f32(cos_theta, material.dielectric_f0);
+// The chances of sampling each part of the material. They add up to 1.
+struct SampleChances {
+    // The light that bounces once.
+    highlight: f32,
+
+    // The matte base. Exactly 0 when the material has none.
+    matte: f32,
+
+    // The light that bounces more than once between facets.
+    bounced: f32,
 }
 
-// Returns the chance of sampling the highlight rather than the matte base. It
-// depends on the view alone, so the density can recompute it for any light.
-//
-// The two parts are compared by the light each would reflect from a smooth
-// surface, averaged over the colour channels.
-fn specular_chance(material: MetallicRoughness, n_dot_v: f32) -> f32 {
-    let fresnel = fresnel_schlick_vec3f(n_dot_v, specular_f0(material));
-    let specular = dot(fresnel, vec3f(1.0));
-    let diffuse = dot(diffuse_colour(material), vec3f(1.0)) * transmitted(material, n_dot_v);
+// Returns the chances of sampling each part, in proportion to the light it
+// reflects towards the view, averaged over the colour channels. They depend on
+// the view alone, so the density can recompute them for any light.
+fn sample_chances(material: MetallicRoughness, n_dot_v: f32) -> SampleChances {
+    let alpha = ggx_width(material);
 
-    // Without a matte base, return exactly 1 rather than a rounded quotient.
-    // This also covers a black surface, where both parts can be 0.
-    if diffuse <= 0.0 {
-        return 1.0;
+    // The light reflected by the highlight and by the extra bounces.
+    let f0 = specular_f0(material);
+    let first = ggx_albedo_schlick_vec3f(n_dot_v, alpha, f0);
+    let extra = first * (ggx_multiscatter_scale_vec3f(n_dot_v, alpha, f0) - 1.0);
+
+    // The matte base receives what the nonmetal's surface doesn't reflect.
+    let reflected = ggx_albedo_schlick_f32(n_dot_v, alpha, material.dielectric_f0)
+        * ggx_multiscatter_scale_f32(n_dot_v, alpha, material.dielectric_f0);
+    let matte = dot(diffuse_colour(material), vec3f(1.0)) * max(1.0 - reflected, 0.0);
+    let bounced = dot(extra, vec3f(1.0));
+    let highlight = dot(first, vec3f(1.0));
+
+    // A black surface can reflect nothing at all. Leave it to the highlight.
+    let total = highlight + matte + bounced;
+    if total <= 0.0 {
+        return SampleChances(1.0, 0.0, 0.0);
     }
-    return specular / (specular + diffuse);
+    return SampleChances(highlight / total, matte / total, bounced / total);
+}
+
+// Returns a direction for the light that bounces more than once, drawn with
+// density `bounced_pdf`. `u` holds two uniform random numbers in [0, 1].
+//
+// On smooth surfaces this light forms a bright ring at the horizon, about
+// `alpha` high, that the highlight and the matte base almost never sample. The
+// density $`z / (z^2 + \alpha^2)`$ follows it at every width, and its integral
+// over the height $`z`$ can be inverted.
+fn bounced_direction(alpha: f32, u: vec2f) -> vec3f {
+    let a2 = alpha * alpha;
+    let z2 = min(a2 * expm1_f32(u.x * log(1.0 + 1.0 / a2)), 1.0);
+    let angle = tau * u.y;
+    return vec3f(sqrt(1.0 - z2) * vec2f(cos(angle), sin(angle)), sqrt(z2));
+}
+
+// Returns the probability density per steradian of `bounced_direction`.
+fn bounced_pdf(alpha: f32, n_dot_l: f32) -> f32 {
+    let a2 = alpha * alpha;
+    return frac_1_pi * max(n_dot_l, 0.0) / ((n_dot_l * n_dot_l + a2) * log(1.0 + 1.0 / a2));
 }
 
 /// Returns the BRDF: how strongly light from `to_light` reflects towards
@@ -229,18 +270,24 @@ fn specular_chance(material: MetallicRoughness, n_dot_v: f32) -> f32 {
 ///
 /// ```math
 /// F(v \cdot h) \, \frac{D \, G_2}{4 (n \cdot l)(n \cdot v)}
-/// + (1 - m) \, \frac{c}{\pi} \,
-/// \frac{(1 - F_d(n \cdot l))(1 - F_d(n \cdot v))}{\frac{20}{21} (1 - F_d(1))}
+/// + M(n \cdot l, n \cdot v)
+/// + (1 - m) \, \frac{c}{\pi} \, W(n \cdot l, n \cdot v)
 /// ```
 ///
-/// The first term is the highlight. The second is the matte base, where
-/// $`F_d`$ is the reflectance of the nonmetal alone. Its light crosses the
-/// surface on the way in and on the way out.
+/// - The first term is the highlight, from light that bounces once.
+/// - $`M`$ is the light that bounces more than once, from
+///   [`ggx_multiscatter_brdf`](nibe_gpu::light::ggx_energy::ggx_multiscatter_brdf).
+///   The nonmetal and the metal each have their own, blended by $`m`$.
+/// - The last term is the matte base. $`W`$ comes from
+///   [`ggx_base_weight`](nibe_gpu::light::ggx_energy::ggx_base_weight) and leaves
+///   the base only the light that the nonmetal's surface doesn't reflect.
+///
+/// Useful properties:
 ///
 /// - Swapping `view` and `to_light` gives the same result up to rounding, when
 ///   both have positive `z`.
 /// - The total light reflected towards one view can exceed the light received
-///   by at most 0.3%. Averaged over all views, it never does.
+///   by at most 0.8%.
 /// - The matte base is darker at shallow angles than
 ///   [`diffuse_lambert`](nibe_gpu::light::brdf::diffuse_lambert). Renderers that
 ///   scale that function by $`1 - F(v \cdot h)`$ look brighter there, but can
@@ -271,12 +318,25 @@ public fn metallic_roughness_brdf(
     let v_dot_h = saturate(0.5 * length(view + to_light));
     let specular = fresnel_schlick_vec3f(v_dot_h, specular_f0(material)) * highlight;
 
-    // Dividing by the cosine-weighted average of the light transmitted makes the
-    // matte base reflect exactly its albedo times the light transmitted towards
-    // the viewer. Cancel 1 - F0 so that a reflectance of 1 gives 0, not 0/0.
-    let entering = 1.0 - fresnel_schlick_f32(to_light.z, 0.0);
-    let coupling = 1.05 * entering * transmitted(material, view.z);
-    return specular + coupling * diffuse_lambert_vec3f(diffuse_colour(material));
+    // Add the light that bounces more than once. It isn't linear in the head-on
+    // reflectance, so blend the light of the two materials instead.
+    let nonmetal_bounced = ggx_multiscatter_brdf_f32(
+            to_light.z,
+            view.z,
+            alpha,
+            material.dielectric_f0,
+        );
+    let metal_bounced = ggx_multiscatter_brdf_vec3f(
+            to_light.z,
+            view.z,
+            alpha,
+            material.base_colour,
+        );
+    let bounced = mix(vec3f(nonmetal_bounced), metal_bounced, material.metallic);
+
+    // Light the matte base with what the nonmetal's surface lets through.
+    let base_weight = ggx_base_weight_f32(to_light.z, view.z, alpha, material.dielectric_f0);
+    return specular + bounced + base_weight * diffuse_lambert_vec3f(diffuse_colour(material));
 }
 
 /// Returns the probability density per steradian for
@@ -297,16 +357,13 @@ public fn metallic_roughness_brdf(
 /// roughness 0.
 @must_use
 public fn metallic_roughness_pdf(material: MetallicRoughness, view: vec3f, to_light: vec3f) -> f32 {
-    let specular = ggx_reflection_pdf(view, to_light, ggx_width(material));
-    let chance = specular_chance(material, view.z);
+    let alpha = ggx_width(material);
+    let chances = sample_chances(material, view.z);
 
-    // Leave the matte density out entirely when it is never sampled. Blending
-    // it with a factor of 0 can still round away a much smaller highlight
-    // density, because compilers may subtract the two before scaling.
-    if chance >= 1.0 {
-        return specular;
-    }
-    return mix(cosine_hemisphere_direction_pdf(to_light.z), specular, chance);
+    // Any of the three parts could have drawn this direction.
+    return chances.highlight * ggx_reflection_pdf(view, to_light, alpha)
+        + chances.bounced * bounced_pdf(alpha, to_light.z)
+        + chances.matte * cosine_hemisphere_direction_pdf(to_light.z);
 }
 
 /// Returns a random direction to trace for light reflected towards `view`, with
@@ -315,17 +372,17 @@ public fn metallic_roughness_pdf(material: MetallicRoughness, view: vec3f, to_li
 /// - `view` is the unit direction to the viewer in the local frame, with
 ///   `view.z` in [0, 1].
 /// - `u` holds three independent, uniformly distributed random numbers in
-///   [0, 1]. `u.xy` sets the direction. `u.z` chooses between the highlight and
-///   the matte base.
+///   [0, 1]. `u.xy` sets the direction. `u.z` chooses between the matte base,
+///   the highlight and the light that bounces more than once.
 ///
 /// Averaging `weight * radiance` over many samples gives the reflected light
 /// described by [`metallic_roughness_brdf`].
 ///
 /// - Some samples on rough surfaces point into the surface and have weight 0.
 ///   Count them as black. Replacing them makes the average too bright.
-/// - A weight can exceed 1. For a grey or white `base_colour` it stays below
-///   about 2.2. For a strongly coloured one, a single channel can reach about
-///   3.1.
+/// - A weight can exceed 1. For a metal it stays below about 2, or 4.5 in a
+///   single channel of a strongly coloured one. For a nonmetal seen edge-on it
+///   can reach about 10.
 @must_use
 public fn metallic_roughness_sample(
     material: MetallicRoughness,
@@ -333,16 +390,19 @@ public fn metallic_roughness_sample(
     u: vec3f,
 ) -> MetallicRoughnessSample {
     // Draw from one part of the material, chosen in proportion to its brightness.
-    // Keep `u.z` below 1, so a chance of 1 always selects the highlight. A
-    // chance of 0 never does, even when `u.z` is 0.
+    // A part with a chance of 0 is never chosen, even when `u.z` is 0 or 1.
+    let alpha = ggx_width(material);
+    let chances = sample_chances(material, view.z);
     var to_light: vec3f;
-    if min(u.z, below_one) < specular_chance(material, view.z) {
-        to_light = ggx_sample_reflection(view, ggx_width(material), u.xy);
-    } else {
+    if u.z < chances.matte {
         to_light = cosine_hemisphere_direction(u.xy);
+    } else if u.z < chances.matte + chances.bounced {
+        to_light = bounced_direction(alpha, u.xy);
+    } else {
+        to_light = ggx_sample_reflection(view, alpha, u.xy);
     }
 
-    // Weigh the sample against both parts, since either could have drawn it.
+    // Weigh the sample against every part, since any could have drawn it.
     let pdf = metallic_roughness_pdf(material, view, to_light);
     if to_light.z <= 0.0 {
         return MetallicRoughnessSample(to_light, vec3f(0.0), pdf);

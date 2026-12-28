@@ -1980,6 +1980,9 @@ nonmetal, such as plastic or wood, has a mostly colourless highlight over a
 matte (diffuse) base. The highlight is
 [`specular_ggx`](light.md#light-brdf--fn-specular_ggx) with
 [`fresnel_schlick`](light.md#light-fresnel--fn-family-fresnel_schlick) reflectance.
+[`ggx_multiscatter_brdf`](light.md#light-ggx_energy--fn-family-ggx_multiscatter_brdf)
+adds the light that bounces more than once between the tiny facets of a
+rough surface, so rough materials keep their brightness.
 
 
 <h3 id="light-metallic_roughness-material-directions">Material directions</h3>
@@ -2042,38 +2045,33 @@ fn bounce(material: MetallicRoughness, ray: vec3f, normal: vec3f, u: vec3f) -> M
 ```
 
 
-<h3 id="light-metallic_roughness-missing-light-on-rough-surfaces">Missing light on rough surfaces</h3>
+<h3 id="light-metallic_roughness-brightness-of-rough-surfaces">Brightness of rough surfaces</h3>
 
 
-Light that bounces more than once between the tiny facets of a rough surface
-is left out, so rough metals look too dark. These are the fractions of light
-a pure white material reflects under even light from all directions. A
-material that lost nothing would reflect 1.
+Under even light from all directions, a pure white material reflects all the
+light it receives, to within 0.8%, at every roughness and from every view.
+Changing the roughness of a white material changes the shape of its
+highlight, not its overall brightness.
 
-| Roughness | Metal, seen head-on | Metal, average | Nonmetal, average |
-| --- | --- | --- | --- |
-| 0.3 | 0.991 | 0.977 | 0.987 |
-| 0.5 | 0.916 | 0.882 | 0.968 |
-| 0.8 | 0.555 | 0.604 | 0.944 |
-| 1.0 | 0.307 | 0.409 | 0.933 |
+Each extra bounce on a coloured metal tints the light again. A rough
+coloured metal therefore looks darker and more saturated than a smooth one.
 
-The averages cover all view directions, weighted by the cosine of the view
-angle. The nonmetal has a `dielectric_f0` of 0.04. Seen at a shallow angle, a
-rough nonmetal is darker than its average: at roughness 1 and a view cosine
-of 0.1, it reflects 0.45.
-
-The model also leaves out clear coats, sheen, anisotropic highlights and
-light passing through the surface.
+The model leaves out clear coats, sheen, anisotropic highlights and light
+passing through the surface.
 
 
 <h3 id="light-metallic_roughness-matching-other-renderers">Matching other renderers</h3>
 
 
-The matte base fades to black as the view or the light nears the horizon.
-This keeps the material from reflecting more light than it receives, but
-many real matte surfaces darken less. A material made for a renderer with a
-brighter base, including many glTF viewers, can look darker here near the
-edges of curved objects.
+- Many renderers leave out the extra bounces, so their rough metals look
+  darker. At roughness 1, a white metal seen head-on then reflects only 31%
+  of the light. A `base_colour` brightened to make up for that will look too
+  bright here.
+- The matte base receives only the light that the highlight leaves over, so
+  it darkens as the view or the light nears the horizon, most of all on
+  smooth surfaces. A material made for a renderer with a brighter base,
+  including many glTF viewers, can look darker here near the edges of curved
+  objects.
 
 For a perfect mirror, reflect the view about the normal yourself and
 multiply by
@@ -2084,7 +2082,7 @@ multiply by
 
 ### MetallicRoughness
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L127" title="View the first implementation of MetallicRoughness on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L133" title="View the first implementation of MetallicRoughness on GitHub">Source</a></p>
 
 An opaque surface that can be a metal, a nonmetal or a blend of the two.
 
@@ -2094,7 +2092,7 @@ An opaque surface that can be a metal, a nonmetal or a blend of the two.
 
 #### `nibe_gpu::light::metallic_roughness::MetallicRoughness`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L127" title="View MetallicRoughness on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L133" title="View MetallicRoughness on GitHub">Source</a></p>
 
 ```wgsl
 public struct MetallicRoughness {
@@ -2148,7 +2146,7 @@ Fields:
 
 ### MetallicRoughnessSample
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L159" title="View the first implementation of MetallicRoughnessSample on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L165" title="View the first implementation of MetallicRoughnessSample on GitHub">Source</a></p>
 
 A reflected direction chosen by [`metallic_roughness_sample`](light.md#light-metallic_roughness--fn-metallic_roughness_sample).
 
@@ -2158,7 +2156,7 @@ A reflected direction chosen by [`metallic_roughness_sample`](light.md#light-met
 
 #### `nibe_gpu::light::metallic_roughness::MetallicRoughnessSample`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L159" title="View MetallicRoughnessSample on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L165" title="View MetallicRoughnessSample on GitHub">Source</a></p>
 
 ```wgsl
 public struct MetallicRoughnessSample {
@@ -2196,7 +2194,7 @@ Fields:
 
 ### metallic_roughness_brdf
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L251" title="View the first implementation of metallic_roughness_brdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L298" title="View the first implementation of metallic_roughness_brdf on GitHub">Source</a></p>
 
 Returns the BRDF: how strongly light from `to_light` reflects towards
 `view`, per steradian, in each colour channel.
@@ -2214,18 +2212,24 @@ Schlick reflectance $`F`$, the result is
 
 ```math
 F(v \cdot h) \, \frac{D \, G_2}{4 (n \cdot l)(n \cdot v)}
-+ (1 - m) \, \frac{c}{\pi} \,
-\frac{(1 - F_d(n \cdot l))(1 - F_d(n \cdot v))}{\frac{20}{21} (1 - F_d(1))}
++ M(n \cdot l, n \cdot v)
++ (1 - m) \, \frac{c}{\pi} \, W(n \cdot l, n \cdot v)
 ```
 
-The first term is the highlight. The second is the matte base, where
-$`F_d`$ is the reflectance of the nonmetal alone. Its light crosses the
-surface on the way in and on the way out.
+- The first term is the highlight, from light that bounces once.
+- $`M`$ is the light that bounces more than once, from
+  [`ggx_multiscatter_brdf`](light.md#light-ggx_energy--fn-family-ggx_multiscatter_brdf).
+  The nonmetal and the metal each have their own, blended by $`m`$.
+- The last term is the matte base. $`W`$ comes from
+  [`ggx_base_weight`](light.md#light-ggx_energy--fn-family-ggx_base_weight) and leaves
+  the base only the light that the nonmetal's surface doesn't reflect.
+
+Useful properties:
 
 - Swapping `view` and `to_light` gives the same result up to rounding, when
   both have positive `z`.
 - The total light reflected towards one view can exceed the light received
-  by at most 0.3%. Averaged over all views, it never does.
+  by at most 0.8%.
 - The matte base is darker at shallow angles than
   [`diffuse_lambert`](light.md#light-brdf--fn-family-diffuse_lambert). Renderers that
   scale that function by $`1 - F(v \cdot h)`$ look brighter there, but can
@@ -2240,7 +2244,7 @@ error grows as the highlight narrows, to about $`2^{-10}`$ there.
 
 #### `nibe_gpu::light::metallic_roughness::metallic_roughness_brdf`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L251" title="View metallic_roughness_brdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L298" title="View metallic_roughness_brdf on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -2255,7 +2259,7 @@ public fn metallic_roughness_brdf(material: MetallicRoughness, view: vec3f, to_l
 
 ### metallic_roughness_pdf
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L298" title="View the first implementation of metallic_roughness_pdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L358" title="View the first implementation of metallic_roughness_pdf on GitHub">Source</a></p>
 
 Returns the probability density per steradian for
 [`metallic_roughness_sample`](light.md#light-metallic_roughness--fn-metallic_roughness_sample) to choose `to_light`.
@@ -2280,7 +2284,7 @@ roughness 0.
 
 #### `nibe_gpu::light::metallic_roughness::metallic_roughness_pdf`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L298" title="View metallic_roughness_pdf on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L358" title="View metallic_roughness_pdf on GitHub">Source</a></p>
 
 ```wgsl
 @must_use
@@ -2295,7 +2299,7 @@ public fn metallic_roughness_pdf(material: MetallicRoughness, view: vec3f, to_li
 
 ### metallic_roughness_sample
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L329" title="View the first implementation of metallic_roughness_sample on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L386" title="View the first implementation of metallic_roughness_sample on GitHub">Source</a></p>
 
 Returns a random direction to trace for light reflected towards `view`, with
 its weight and density.
@@ -2303,17 +2307,17 @@ its weight and density.
 - `view` is the unit direction to the viewer in the local frame, with
   `view.z` in [0, 1].
 - `u` holds three independent, uniformly distributed random numbers in
-  [0, 1]. `u.xy` sets the direction. `u.z` chooses between the highlight and
-  the matte base.
+  [0, 1]. `u.xy` sets the direction. `u.z` chooses between the matte base,
+  the highlight and the light that bounces more than once.
 
 Averaging `weight * radiance` over many samples gives the reflected light
 described by [`metallic_roughness_brdf`](light.md#light-metallic_roughness--fn-metallic_roughness_brdf).
 
 - Some samples on rough surfaces point into the surface and have weight 0.
   Count them as black. Replacing them makes the average too bright.
-- A weight can exceed 1. For a grey or white `base_colour` it stays below
-  about 2.2. For a strongly coloured one, a single channel can reach about
-  3.1.
+- A weight can exceed 1. For a metal it stays below about 2, or 4.5 in a
+  single channel of a strongly coloured one. For a nonmetal seen edge-on it
+  can reach about 10.
 
 <div class="nibe-variants" data-family="metallic_roughness_sample" data-axes="">
 
@@ -2321,7 +2325,7 @@ described by [`metallic_roughness_brdf`](light.md#light-metallic_roughness--fn-m
 
 #### `nibe_gpu::light::metallic_roughness::metallic_roughness_sample`
 
-<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L329" title="View metallic_roughness_sample on GitHub">Source</a></p>
+<p class="nibe-source"><a href="https://github.com/phayes/nibe/blob/master/shaders/light/metallic_roughness.wesl#L386" title="View metallic_roughness_sample on GitHub">Source</a></p>
 
 ```wgsl
 @must_use

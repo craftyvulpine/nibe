@@ -5,16 +5,11 @@ import nibe_gpu::math::float::comparison::{approx_eq_abs_vec3f, approx_eq_each_v
 import nibe_gpu::rand::sequence::halton_2d;
 import nibe_gpu::transforms::frame::orthonormal_basis;
 
-// NumPy 2.4.4 evaluated every reference in double precision directly from the
-// published equations, without the library's code:
-//
-// - $`D = \alpha^2 / (\pi (\alpha^2 h_z^2 + h_x^2 + h_y^2)^2)`$ and
-//   $`G_2 = 1/(1+\Lambda_l+\Lambda_v)`$, with
-//   $`\Lambda = (\sqrt{1+\alpha^2\tan^2\theta}-1)/2`$.
-// - Schlick's reflectance $`F_0 + (1-F_0)(1-c)^5`$.
-// - The matte base $`\frac{21}{20\pi} c (1-m)(1-F_0)(1-(1-l_z)^5)(1-(1-v_z)^5)`$.
-//
-// Integrals use at least 400 Gauss-Legendre nodes in height and 800 azimuths.
+// Expected values come from `misc/tools/references/light/metallic_roughness.py`
+// (NumPy 2.4.4). It integrates the highlight in double precision and uses none
+// of the shader's fitted formulas. The fits are off by up to 0.5% here, which
+// sets most tolerances. Tests with a tolerance of 1e-4 or less use materials
+// where the highlight outweighs the fitted parts.
 
 const plastic = MetallicRoughness(0.0, 0.5, 0.04, vec3f(0.8, 0.4, 0.1));
 const metal = MetallicRoughness(1.0, 0.5, 0.04, vec3f(0.9, 0.6, 0.3));
@@ -26,25 +21,45 @@ const oblique = vec3f(0.48, -0.64, 0.6);
 @expects(vec3<bool>(true))
 fn test_metallic_roughness_brdf_of_nonmetal_in_highlight() -> vec3<bool> {
     let brdf = metallic_roughness_brdf(plastic, oblique, vec3f(-0.48, 0.64, 0.6));
-    return approx_eq_each_vec3f(brdf, vec3f(0.418650082, 0.292922533, 0.198626872), 0.0, 1e-5);
+    return approx_eq_each_vec3f(brdf, vec3f(0.412360909, 0.289929651, 0.198106209), 0.0, 0.003);
 }
 
 @expects(vec3<bool>(true))
 fn test_metallic_roughness_brdf_of_nonmetal_beside_highlight() -> vec3<bool> {
     let brdf = metallic_roughness_brdf(plastic, oblique, vec3f(0.64, 0.48, 0.6));
-    return approx_eq_each_vec3f(brdf, vec3f(0.253529874, 0.127802326, 0.033506664), 0.0, 1e-5);
+    return approx_eq_each_vec3f(brdf, vec3f(0.247240701, 0.124809444, 0.032986001), 0.0, 0.003);
 }
 
 @expects(vec3<bool>(true))
 fn test_metallic_roughness_brdf_of_metal() -> vec3<bool> {
     let brdf = metallic_roughness_brdf(metal, oblique, ez);
-    return approx_eq_each_vec3f(brdf, vec3f(0.116222982, 0.077482553, 0.038742123), 0.0, 1e-5);
+    return approx_eq_each_vec3f(brdf, vec3f(0.139943648, 0.088325629, 0.041813613), 0.0, 0.003);
+}
+
+@expects(vec3<bool>(true))
+fn test_metallic_roughness_brdf_of_rough_metal() -> vec3<bool> {
+    // Most of this light bounced more than once. The highlight alone gives
+    // about a third of the red channel.
+    var rough = metal;
+    rough.roughness = 1.0;
+    let brdf = metallic_roughness_brdf(rough, oblique, vec3f(0.64, 0.48, 0.6));
+    return approx_eq_each_vec3f(brdf, vec3f(0.263194947, 0.136896214, 0.054267857), 0.0, 0.006);
+}
+
+@expects(vec3<bool>(true))
+fn test_metallic_roughness_brdf_of_smooth_metal_near_peak() -> vec3<bool> {
+    // Close to the mirror direction of a smooth metal, the extra bounces add
+    // less than 1e-6 of the light, so this checks the highlight closely.
+    var smooth_metal = metal;
+    smooth_metal.roughness = 0.1;
+    let brdf = metallic_roughness_brdf(smooth_metal, oblique, vec3f(-0.47, 0.64, 0.60786512));
+    return approx_eq_each_vec3f(brdf, vec3f(692.061005, 463.868841, 235.676680), 0.0, 1e-4);
 }
 
 @expects(vec3<bool>(true))
 fn test_metallic_roughness_brdf_of_blend() -> vec3<bool> {
     let brdf = metallic_roughness_brdf(blend, oblique, vec3f(0.64, 0.48, 0.6));
-    return approx_eq_each_vec3f(brdf, vec3f(0.175224433, 0.090109575, 0.026273431), 0.0, 1e-5);
+    return approx_eq_each_vec3f(brdf, vec3f(0.206686455, 0.098453391, 0.027651279), 0.0, 0.004);
 }
 
 @expects(vec3<bool>(true))
@@ -59,9 +74,10 @@ fn test_metallic_roughness_brdf_peak_at_zero_roughness() -> vec3<bool> {
 
 @expects(vec3<bool>(true))
 fn test_metallic_roughness_brdf_at_grazing_view() -> vec3<bool> {
-    // The matte base vanishes, leaving a colourless highlight at its limit.
+    // No light bounces more than once, but the matte base stays visible because
+    // facets of a rough surface tilt towards the viewer.
     let brdf = metallic_roughness_brdf(plastic, vec3f(1.0, 0.0, 0.0), ez);
-    return approx_eq_each_vec3f(brdf, vec3f(0.005930992), 0.0, 1e-5);
+    return approx_eq_each_vec3f(brdf, vec3f(0.206729877, 0.106330434, 0.031030852), 0.0, 0.003);
 }
 
 @expects(vec3f(0.0))
@@ -73,11 +89,12 @@ fn test_metallic_roughness_brdf_zero_below_surface() -> vec3f {
 
 @expects(vec3<bool>(true))
 fn test_metallic_roughness_brdf_fully_reflective_nonmetal() -> vec3<bool> {
-    // With a head-on reflectance of 1, no light reaches the matte base. At
-    // roughness 1, the head-on highlight is $`1/(4\pi)`$ whatever the colour.
+    // With a head-on reflectance of 1, no light reaches the matte base, so the
+    // colour has no effect. At roughness 1, the head-on highlight is
+    // $`1/(4\pi)`$. The other three quarters bounced more than once.
     let material = MetallicRoughness(0.0, 1.0, 1.0, vec3f(0.8, 0.4, 0.1));
     let brdf = metallic_roughness_brdf(material, ez, ez);
-    return approx_eq_each_vec3f(brdf, vec3f(0.07957747), 0.0, 1e-5);
+    return approx_eq_each_vec3f(brdf, vec3f(0.338407299), 0.0, 0.006);
 }
 
 // Returns a direction in the upper hemisphere, at least 0.02 above the horizon.
@@ -126,37 +143,45 @@ fn reflected_by_quadrature(material: MetallicRoughness, view: vec3f) -> vec3f {
     return sum * (2.0 * tau / 8192.0);
 }
 
+// A white material absorbs nothing, so it must reflect all the light it
+// receives. The tolerance covers the documented 0.8%.
+
 @expects(true)
 fn test_metallic_roughness_white_furnace_rough_metal_head_on() -> bool {
-    // A white metal at roughness 1 loses 69.3% of the light, all of it to
-    // reflections between facets that the model leaves out.
+    // The first bounce reflects only 30.7% of the light.
     let white = MetallicRoughness(1.0, 1.0, 0.04, vec3f(1.0));
-    return approx_eq_abs_vec3f(reflected_by_quadrature(white, ez), vec3f(0.30685), 0.001);
+    return approx_eq_abs_vec3f(reflected_by_quadrature(white, ez), vec3f(1.0), 0.008);
 }
 
 @expects(true)
 fn test_metallic_roughness_white_furnace_metal_oblique() -> bool {
     let white = MetallicRoughness(1.0, 0.5, 0.04, vec3f(1.0));
-    return approx_eq_abs_vec3f(reflected_by_quadrature(white, oblique), vec3f(0.87172), 0.001);
+    return approx_eq_abs_vec3f(reflected_by_quadrature(white, oblique), vec3f(1.0), 0.008);
+}
+
+@expects(true)
+fn test_metallic_roughness_white_furnace_blend_oblique() -> bool {
+    let white = MetallicRoughness(0.5, 0.8, 0.04, vec3f(1.0));
+    return approx_eq_abs_vec3f(reflected_by_quadrature(white, oblique), vec3f(1.0), 0.008);
 }
 
 @expects(true)
 fn test_metallic_roughness_white_furnace_nonmetal_oblique() -> bool {
     let white = MetallicRoughness(0.0, 0.5, 0.04, vec3f(1.0));
-    return approx_eq_abs_vec3f(reflected_by_quadrature(white, oblique), vec3f(0.99555), 0.001);
+    return approx_eq_abs_vec3f(reflected_by_quadrature(white, oblique), vec3f(1.0), 0.008);
 }
 
 @expects(true)
 fn test_metallic_roughness_white_furnace_nonmetal_shallow() -> bool {
     let white = MetallicRoughness(0.0, 1.0, 0.04, vec3f(1.0));
     let shallow = vec3f(0.59699246, -0.79598995, 0.1);
-    return approx_eq_abs_vec3f(reflected_by_quadrature(white, shallow), vec3f(0.44645), 0.001);
+    return approx_eq_abs_vec3f(reflected_by_quadrature(white, shallow), vec3f(1.0), 0.008);
 }
 
 @expects(true)
 fn test_metallic_roughness_coloured_blend_reflects_reference_albedo() -> bool {
     let albedo = reflected_by_quadrature(blend, oblique);
-    return approx_eq_abs_vec3f(albedo, vec3f(0.673081403, 0.353214239, 0.113313866), 0.001);
+    return approx_eq_abs_vec3f(albedo, vec3f(0.780545515, 0.384717171, 0.119058805), 0.003);
 }
 
 // Copied from the module's introduction.
@@ -182,6 +207,6 @@ fn test_metallic_roughness_shade_example() -> bool {
     let view = vec3f(0.6, 0.48, -0.64);
     let normal = vec3f(1.0, 0.0, 0.0);
     let shaded = shade(metal, normal, view, normal, vec3f(2.0));
-    let expected = vec3f(0.232445964, 0.154965106, 0.077484246);
-    return approx_eq_abs_vec3f(shaded, expected, 1e-5);
+    let expected = vec3f(0.279887296, 0.176651258, 0.083627226);
+    return approx_eq_abs_vec3f(shaded, expected, 0.0005);
 }

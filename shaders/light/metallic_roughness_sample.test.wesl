@@ -17,10 +17,11 @@ import nibe_gpu::math::float::comparison::{
 };
 import nibe_gpu::transforms::frame::orthonormal_basis;
 
-// References come from the NumPy 2.4.4 calculation described in
-// `metallic_roughness_brdf.test`. The density is
-// $`p D G_1 / (4 v_z) + (1 - p) \max(l_z, 0) / \pi`$, where $`p`$ is the
-// highlight's share of a smooth surface's reflected light.
+// Expected values come from `misc/tools/references/light/metallic_roughness.py`
+// (NumPy 2.4.4), which uses none of the shader's fitted formulas. The fits set
+// the chance of drawing each part of the material, so most densities and weights
+// here are off by up to 0.3%. A nonmetal's highlight is a small part that can be
+// off by 3%.
 
 const plastic = MetallicRoughness(0.0, 0.5, 0.04, vec3f(0.8, 0.4, 0.1));
 const metal = MetallicRoughness(1.0, 0.5, 0.04, vec3f(0.9, 0.6, 0.3));
@@ -32,18 +33,16 @@ const shallow = vec3f(0.59699246, -0.79598995, 0.1);
 
 @expects(vec4<bool>(true))
 fn test_metallic_roughness_pdf_of_nonmetal() -> vec4<bool> {
-    let pdf = vec4f(
-            metallic_roughness_pdf(plastic, oblique, vec3f(-0.48, 0.64, 0.6)),
-            metallic_roughness_pdf(plastic, oblique, ez),
-            metallic_roughness_pdf(plastic, oblique, vec3f(0.64, 0.48, 0.6)),
-            // Only the highlight can choose this direction below the surface.
-            metallic_roughness_pdf(plastic, oblique, vec3f(0.96, 0.0, -0.28)),
-        );
-    return approx_eq_each_vec4f(
-            pdf,
-            vec4f(0.393429166, 0.297887033, 0.173802049, 0.00093982867),
-            0.0,
-            1e-5,
+    // Only the highlight can choose the last direction, below the surface.
+    let opposite = metallic_roughness_pdf(plastic, oblique, vec3f(-0.48, 0.64, 0.6));
+    let up = metallic_roughness_pdf(plastic, oblique, ez);
+    let beside = metallic_roughness_pdf(plastic, oblique, vec3f(0.64, 0.48, 0.6));
+    let below = metallic_roughness_pdf(plastic, oblique, vec3f(0.96, 0.0, -0.28));
+    return vec4(
+            approx_eq_f32(opposite, 0.376219694, 0.0, 0.02),
+            approx_eq_f32(up, 0.299373714, 0.0, 0.004),
+            approx_eq_f32(beside, 0.175223399, 0.0, 0.004),
+            approx_eq_f32(below, 0.000860103634, 0.0, 0.04),
         );
 }
 
@@ -57,9 +56,9 @@ fn test_metallic_roughness_pdf_of_metal_and_blend() -> vec4<bool> {
         );
     return approx_eq_each_vec4f(
             pdf,
-            vec4f(0.129136459, 0.0087054739, 0.36988054, 0.128148129),
+            vec4f(0.126953888, 0.00789334966, 0.329908147, 0.142429339),
             0.0,
-            1e-5,
+            0.003,
         );
 }
 
@@ -69,13 +68,13 @@ fn test_metallic_roughness_pdf_at_limits() -> vec2<bool> {
     var mirror = metal;
     mirror.roughness = 0.0;
     return vec2(
-            approx_eq_f32(metallic_roughness_pdf(mirror, ez, ez), 83443.0268, 0.0, 1e-5),
-            // At a grazing view the matte base reflects nothing and is never drawn.
+            approx_eq_f32(metallic_roughness_pdf(mirror, ez, ez), 83442.9699, 0.0, 1e-5),
+            // At a grazing view no light bounces more than once.
             approx_eq_f32(
                 metallic_roughness_pdf(plastic, vec3f(1.0, 0.0, 0.0), ez),
-                0.140981541,
+                0.247114268,
                 0.0,
-                1e-5,
+                0.003,
             ),
         );
 }
@@ -103,20 +102,36 @@ fn test_metallic_roughness_sample_of_highlight() -> vec3<bool> {
     let drawn = metallic_roughness_sample(rough, oblique, vec3f(0.0, 0.3, 0.9));
     return vec3(
             approx_eq_abs_vec3f(drawn.to_light, ez, 1e-6),
-            approx_eq_abs_vec3f(drawn.weight, vec3f(0.90000131, 0.60000525, 0.30000918), 1e-5),
-            approx_eq_f32(drawn.pdf, 0.099471839, 0.0, 1e-5),
+            approx_eq_abs_vec3f(drawn.weight, vec3f(1.606998259, 0.789355217, 0.290943364), 0.004),
+            approx_eq_f32(drawn.pdf, 0.161124812, 0.0, 0.004),
+        );
+}
+
+@expects(vec3<bool>(true))
+fn test_metallic_roughness_sample_of_bounced_light() -> vec3<bool> {
+    // Light that bounces more than once takes 47% of the draws of this metal,
+    // so 0.2 selects it. At roughness 1 its density in height is
+    // $`2 z / ((z^2 + 1) \ln 2)`$. A share $`\log_2 1.64`$ of it lies below a
+    // height of 0.8. `u.y = 0.5` is half a turn from +x.
+    var rough = metal;
+    rough.roughness = 1.0;
+    let drawn = metallic_roughness_sample(rough, oblique, vec3f(0.713695815, 0.5, 0.2));
+    return vec3(
+            approx_eq_abs_vec3f(drawn.to_light, vec3f(-0.6, 0.0, 0.8), 1e-5),
+            approx_eq_abs_vec3f(drawn.weight, vec3f(1.316936484, 0.663407924, 0.252906060), 0.006),
+            approx_eq_f32(drawn.pdf, 0.158471713, 0.0, 0.004),
         );
 }
 
 @expects(vec3<bool>(true))
 fn test_metallic_roughness_sample_of_matte_base() -> vec3<bool> {
-    // The highlight takes 10.8% of the draws, so 0.2 selects the matte base.
+    // The matte base takes the first 90% of the draws, so 0.2 selects it.
     // `u.x = 0.36` gives a height of 0.8 and `u.y = 0.5` points towards +x.
     let drawn = metallic_roughness_sample(plastic, oblique, vec3f(0.36, 0.5, 0.2));
     return vec3(
             approx_eq_abs_vec3f(drawn.to_light, vec3f(0.6, 0.0, 0.8), 1e-5),
-            approx_eq_abs_vec3f(drawn.weight, vec3f(0.88583175, 0.44591991, 0.11598604), 2e-5),
-            approx_eq_f32(drawn.pdf, 0.230932944, 0.0, 2e-5),
+            approx_eq_abs_vec3f(drawn.weight, vec3f(0.855501172, 0.431148042, 0.112883195), 0.003),
+            approx_eq_f32(drawn.pdf, 0.232798169, 0.0, 0.004),
         );
 }
 
@@ -125,21 +140,34 @@ fn test_metallic_roughness_sample_below_surface_has_no_weight() -> vec2<bool> {
     // The most tilted facets at roughness 1 send light into the surface.
     var rough = metal;
     rough.roughness = 1.0;
-    let drawn = metallic_roughness_sample(rough, oblique, vec3f(0.95, 0.3, 0.0));
+    let drawn = metallic_roughness_sample(rough, oblique, vec3f(0.95, 0.3, 0.9));
     return vec2(drawn.to_light.z < 0.0 && drawn.pdf > 0.0, all(drawn.weight == vec3f(0.0)));
 }
 
 @expects(vec2<bool>(true))
 fn test_metallic_roughness_sample_of_black_surface() -> vec2<bool> {
-    // This surface reflects nothing head-on, so neither part has any
-    // brightness to choose between. The highlight is drawn: at roughness 1,
-    // `u = (0, 0.5)` looks straight back along the normal, with density
-    // $`1/(4\pi)`$.
+    // A facet of this surface reflects nothing head-on and very little at other
+    // angles. The highlight is drawn: at roughness 1, `u = (0, 0.5)` looks
+    // straight back along the normal, where only light that bounced more than
+    // once is left.
     let black = MetallicRoughness(0.0, 1.0, 0.0, vec3f(0.0));
     let drawn = metallic_roughness_sample(black, ez, vec3f(0.0, 0.5, 0.5));
     return vec2(
-            approx_eq_f32(drawn.pdf, 0.07957747, 0.0, 1e-5),
-            approx_eq_abs_vec3f(drawn.weight, vec3f(0.0), 1e-6),
+            approx_eq_f32(drawn.pdf, 0.0889249023, 0.0, 0.003),
+            approx_eq_abs_vec3f(drawn.weight, vec3f(0.00407675), 4e-5),
+        );
+}
+
+@expects(vec2<bool>(true))
+fn test_metallic_roughness_sample_of_smooth_black_surface() -> vec2<bool> {
+    // Seen head-on, a smooth black surface reflects almost nothing, so the
+    // chances of its parts are a ratio of tiny numbers. The sample must still be
+    // finite and dark.
+    let black = MetallicRoughness(0.0, 0.0, 0.0, vec3f(0.0));
+    let drawn = metallic_roughness_sample(black, ez, vec3f(0.3, 0.5, 0.5));
+    return vec2(
+            drawn.pdf > 0.0 && drawn.pdf < 1e5,
+            all(drawn.weight >= vec3f(0.0)) && all(drawn.weight < vec3f(1e-3)),
         );
 }
 
@@ -164,48 +192,58 @@ fn reflected_by_sampling(material: MetallicRoughness, view: vec3f) -> vec4f {
 }
 
 // The integrals below use quadrature on the BRDF, not the sampler. In double
-// precision, averages over this grid differ from them by at most 0.0006.
+// precision, averages over this grid differ from them by at most 0.0015, except
+// where noted.
 
 @expects(vec4<bool>(true))
 fn test_metallic_roughness_samples_match_integral_nonmetal_oblique() -> vec4<bool> {
-    let expected = vec4f(0.805519803, 0.425451963, 0.140401083, 0.548265733);
+    let expected = vec4f(0.809251705, 0.427755116, 0.141632674, 0.539633379);
     return approx_eq_each_vec4f(reflected_by_sampling(plastic, oblique), expected, 0.002, 0.0);
 }
 
 @expects(vec4<bool>(true))
 fn test_metallic_roughness_samples_match_integral_nonmetal_shallow() -> vec4<bool> {
-    let expected = vec4f(0.484273327, 0.327021487, 0.209082607, 0.276073725);
+    let expected = vec4f(0.834101678, 0.502305035, 0.253457553, 0.506842912);
     return approx_eq_each_vec4f(reflected_by_sampling(plastic, shallow), expected, 0.002, 0.0);
 }
 
 @expects(vec4<bool>(true))
 fn test_metallic_roughness_samples_match_integral_metal_oblique() -> vec4<bool> {
-    let expected = vec4f(0.785643803, 0.527413682, 0.269183561, 0.491242536);
+    let expected = vec4f(0.889808117, 0.575028770, 0.282671364, 0.556178189);
     return approx_eq_each_vec4f(reflected_by_sampling(metal, oblique), expected, 0.002, 0.0);
 }
 
 @expects(vec4<bool>(true))
 fn test_metallic_roughness_samples_match_integral_metal_shallow() -> vec4<bool> {
-    let expected = vec4f(0.816429362, 0.590850391, 0.365271421, 0.423596184);
+    let expected = vec4f(0.904433172, 0.631078269, 0.376666669, 0.478457438);
     return approx_eq_each_vec4f(reflected_by_sampling(metal, shallow), expected, 0.002, 0.0);
 }
 
 @expects(vec4<bool>(true))
+fn test_metallic_roughness_samples_match_integral_rough_metal_oblique() -> vec4<bool> {
+    // The fitted formulas alone are off by up to 0.003 here.
+    var rough = metal;
+    rough.roughness = 1.0;
+    let expected = vec4f(0.824182054, 0.428347003, 0.170257914, 0.547756384);
+    return approx_eq_each_vec4f(reflected_by_sampling(rough, oblique), expected, 0.004, 0.0);
+}
+
+@expects(vec4<bool>(true))
 fn test_metallic_roughness_samples_match_integral_blend_oblique() -> vec4<bool> {
-    let expected = vec4f(0.673081403, 0.353214239, 0.113313866, 0.448910675);
+    let expected = vec4f(0.780545515, 0.384717171, 0.119058805, 0.516164976);
     return approx_eq_each_vec4f(reflected_by_sampling(blend, oblique), expected, 0.002, 0.0);
 }
 
 @expects(vec4<bool>(true))
 fn test_metallic_roughness_samples_match_integral_blend_shallow() -> vec4<bool> {
-    let expected = vec4f(0.565253263, 0.330132072, 0.153791178, 0.342753190);
+    let expected = vec4f(0.807192054, 0.441052100, 0.180557893, 0.502918419);
     return approx_eq_each_vec4f(reflected_by_sampling(blend, shallow), expected, 0.002, 0.0);
 }
 
 // Each lane tests one white material and view. Lanes step through 16 view
 // cosines, then 8 roughnesses, then nonmetals and metals.
 @expects(vec3<bool>(true))
-fn test_metallic_roughness_white_furnace_never_gains_light(lane: u32) -> vec3<bool> {
+fn test_metallic_roughness_white_furnace_keeps_all_light(lane: u32) -> vec3<bool> {
     let z = (f32(lane % 16u) + 0.5) / 16.0;
     let roughness = f32((lane / 16u) % 8u) / 7.0;
     let kind = (lane / 128u) % 4u;
@@ -225,11 +263,31 @@ fn test_metallic_roughness_white_furnace_never_gains_light(lane: u32) -> vec3<bo
         largest = max(largest, weight);
     }
 
-    // The exact maximum is 1.0025, and in double precision this coarse grid
-    // gives 1.006. The least light, 0.18, comes from a rough nonmetal at a
-    // shallow angle. The largest single weight is 2.08.
+    // In double precision, this coarse grid gives 0.9918 to 1.0095. The largest
+    // single weight is 5.78, from a rough nonmetal seen at a shallow angle.
     let reflected = sum / 1024.0;
-    return vec3(reflected <= 1.008, reflected >= 0.17, largest <= 2.2);
+    return vec3(reflected <= 1.012, reflected >= 0.989, largest <= 6.0);
+}
+
+// Lanes step through 4 roughnesses, then 4 view cosines.
+@expects(vec2<bool>(true))
+fn test_metallic_roughness_smooth_metal_weights_near_horizon(lane: u32) -> vec2<bool> {
+    // Light that bounces more than once on a smooth metal leaves in a bright
+    // ring at the horizon. Rays drawn only for the highlight rarely find it, and
+    // then weigh over 1000. Rays drawn for the ring keep every weight small.
+    let roughness = vec4f(0.03125, 0.06, 0.12, 0.25)[lane % 4u];
+    let z = vec4f(0.001, 0.004, 0.02, 0.1)[(lane / 4u) % 4u];
+    let white = MetallicRoughness(1.0, roughness, 0.04, vec3f(1.0));
+    let view = vec3f(sqrt(1.0 - z * z), 0.0, z);
+
+    var sum = 0.0;
+    var largest = 0.0;
+    for(var i = 0u; i < 4096u; i++) {
+        let weight = metallic_roughness_sample(white, view, grid_sample(i, 64u)).weight.r;
+        sum += weight;
+        largest = max(largest, weight);
+    }
+    return vec2(approx_eq_abs_f32(sum / 4096.0, 1.0, 0.012), largest <= 2.1);
 }
 
 // Returns the weight of random sample `i` of `stream` for a random view. Views
@@ -250,15 +308,16 @@ fn test_metallic_roughness_average_view_matches_integral() -> bool {
         sum += weight_for_random_view(white, i, 0u);
     }
 
-    // Quadrature gives 0.96751. In double precision, one weight has a standard
-    // deviation of 0.161. Allow 5 standard errors, $`5 \cdot 0.161 / 128`$.
-    return approx_eq_abs_f32(sum / 16384.0, 0.96751, 0.0063);
+    // A white surface keeps all its light. In double precision, one weight has a
+    // standard deviation of 0.096. Allow 5 standard errors,
+    // $`5 \cdot 0.096 / 128`$, and 0.002 for the fitted formulas.
+    return approx_eq_abs_f32(sum / 16384.0, 1.0, 0.0058);
 }
 
 // Lanes step through 8 roughnesses, then nonmetals with a head-on reflectance
 // of 0 or 0.04, then metals.
 @expects(true)
-fn test_metallic_roughness_average_view_never_gains_light(lane: u32) -> bool {
+fn test_metallic_roughness_average_view_keeps_all_light(lane: u32) -> bool {
     let kind = (lane / 8u) % 3u;
     let white = MetallicRoughness(
             f32(kind / 2u),
@@ -271,9 +330,10 @@ fn test_metallic_roughness_average_view_never_gains_light(lane: u32) -> bool {
         sum += weight_for_random_view(white, i, lane % 24u);
     }
 
-    // Among these materials, one weight has a standard deviation of at most 0.4
-    // in double precision. Allow 5 standard errors, $`5 \cdot 0.4 / 128`$.
-    return sum / 16384.0 <= 1.0 + 0.0157;
+    // Among these materials, one weight has a standard deviation of at most 0.57
+    // in double precision. Allow 5 standard errors, $`5 \cdot 0.57 / 128`$, and
+    // 0.002 for the fitted formulas.
+    return approx_eq_abs_f32(sum / 16384.0, 1.0, 0.0243);
 }
 
 // Each lane compares one of 64 equal parts of the sphere with the density: 8
@@ -327,9 +387,9 @@ fn test_metallic_roughness_saturated_colour_weights_are_bounded(lane: u32) -> ve
         smallest = min(smallest, min(weight.r, min(weight.g, weight.b)));
     }
 
-    // The largest found in double precision is 3.08, over a wider grid of
-    // materials, views and light directions.
-    return vec2(largest <= 3.2 && largest > 0.0, smallest >= 0.0);
+    // The largest in double precision is 3.53 for these materials and views, and
+    // 4.3 for metals over a wider range.
+    return vec2(largest <= 3.7 && largest > 0.0, smallest >= 0.0);
 }
 
 @expects(vec3<bool>(true))
@@ -346,9 +406,9 @@ fn test_metallic_roughness_metal_never_draws_matte_base() -> vec3<bool> {
             // Far from the highlight, the density is tiny but still accurate.
             approx_eq_f32(
                 metallic_roughness_pdf(mirror, ez, vec3f(0.6, 0.0, 0.8)),
-                7.58896880e-6,
+                7.60854073e-6,
                 0.0,
-                1e-5,
+                0.002,
             ),
         );
 }
@@ -375,6 +435,6 @@ fn test_metallic_roughness_bounce_example() -> vec2<bool> {
     let next = bounce(rough, vec3f(-0.6, -0.48, 0.64), vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.3, 0.9));
     return vec2(
             approx_eq_abs_vec3f(next.to_light, vec3f(1.0, 0.0, 0.0), 1e-6),
-            approx_eq_abs_vec3f(next.weight, vec3f(0.90000131, 0.60000525, 0.30000918), 1e-5),
+            approx_eq_abs_vec3f(next.weight, vec3f(1.606998259, 0.789355217, 0.290943364), 0.004),
         );
 }
