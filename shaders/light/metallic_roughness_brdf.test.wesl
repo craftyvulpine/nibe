@@ -84,7 +84,7 @@ fn test_metallic_roughness_brdf_at_grazing_view() -> vec3<bool> {
 fn test_metallic_roughness_brdf_zero_below_surface() -> vec3f {
     // The half vector still points out of the surface, so the highlight's
     // density alone would not give zero.
-    return metallic_roughness_brdf(plastic, oblique, vec3f(0.96, 0.0, -0.28));
+    return metallic_roughness_brdf(plastic, oblique, vec3f(-0.59925117, 0.79900156, -0.04993760));
 }
 
 @expects(vec3<bool>(true))

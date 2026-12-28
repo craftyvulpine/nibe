@@ -103,14 +103,16 @@
 //! [`fresnel_schlick`](nibe_gpu::light::fresnel::fresnel_schlick). At roughness
 //! 0 this material still blurs the reflection slightly.
 
-import nibe_gpu::light::brdf::{diffuse_lambert_vec3f, visibility_smith_ggx};
+import nibe_gpu::light::brdf::diffuse_lambert_vec3f;
 import nibe_gpu::light::fresnel::fresnel_schlick_vec3f;
 import nibe_gpu::light::ggx_energy::{
     ggx_albedo_schlick_f32, ggx_albedo_schlick_vec3f, ggx_base_weight_f32,
     ggx_multiscatter_brdf_f32, ggx_multiscatter_brdf_vec3f, ggx_multiscatter_scale_f32,
     ggx_multiscatter_scale_vec3f,
 };
-import nibe_gpu::light::ggx_sampling::{ggx_reflection_pdf, ggx_sample_reflection};
+import nibe_gpu::light::ggx_sampling::{
+    ggx_reflection_pdf, ggx_reflection_weight, ggx_sample_reflection,
+};
 import nibe_gpu::math::consts::{frac_1_pi, tau};
 import nibe_gpu::math::float::stable::expm1_f32;
 import nibe_gpu::rand::sample::{cosine_hemisphere_direction, cosine_hemisphere_direction_pdf};
@@ -297,12 +299,12 @@ public fn metallic_roughness_brdf(material: MetallicRoughness, view: vec3f, to_l
     }
     let alpha = ggx_width(material);
 
-    // The reflection density is D G1 / (4 n·v). Exchanging its view factor for
-    // the full visibility gives the highlight before Fresnel weighting. The
-    // density resolves narrow highlights that the cosine n·h alone cannot.
+    // Recover the highlight before Fresnel by multiplying the sample weight
+    // by the reflection density and dividing by $`n \cdot l`$. The density uses
+    // the full half vector, so it resolves narrow peaks even when $`n \cdot h`$
+    // rounds to 1.
     let density = ggx_reflection_pdf(view, to_light, alpha);
-    let visibility = visibility_smith_ggx(to_light.z, view.z, alpha);
-    let highlight = density * visibility / visibility_smith_ggx(1.0, view.z, alpha);
+    let highlight = density * ggx_reflection_weight(to_light.z, view.z, alpha) / to_light.z;
 
     // Unit directions separated by twice the half angle have a sum of length
     // 2 v·h. This needs no division when they are nearly opposite.

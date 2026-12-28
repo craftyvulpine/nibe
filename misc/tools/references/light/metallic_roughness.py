@@ -25,9 +25,16 @@ import numpy as np
 
 # Import the neighbouring script without leaving a cache folder beside it.
 sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("ggx_energy", Path(__file__).with_name("ggx_energy.py"))
-energy = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(energy)
+
+
+def neighbour(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+energy, sampling = neighbour("ggx_energy"), neighbour("ggx_sampling")
 
 
 class Material(NamedTuple):
@@ -95,16 +102,18 @@ class Fitted:
 
 
 def highlight(v, l, a):
-    """Return the density of reflecting to `l`, the highlight before Fresnel, and v.h."""
+    """Return the highlight before Fresnel weighting and the cosine used for Fresnel.
+
+    The cosine measures the angle between the view and the facet normal.
+    """
     h = v + l
     h = h / np.linalg.norm(h, axis=-1, keepdims=True)
     d = a * a / (np.pi * (a * a * h[..., 2] ** 2 + h[..., 0] ** 2 + h[..., 1] ** 2) ** 2)
     root_v = np.sqrt(v[2] ** 2 + a * a * (1 - v[2] ** 2))
     root_l = np.sqrt(l[..., 2] ** 2 + a * a * (1 - l[..., 2] ** 2))
-    density = np.where(h[..., 2] > 0, d / (2 * (v[2] + root_v)), 0)
     lit = l[..., 2] > 0
     visibility = 0.5 / np.where(lit, l[..., 2] * root_v + v[2] * root_l, 1)
-    return density, np.where(lit, d * visibility, 0), np.sqrt(np.clip((1 + l @ v) / 2, 0, 1))
+    return np.where(lit, d * visibility, 0), np.sqrt(np.clip((1 + l @ v) / 2, 0, 1))
 
 
 def bounced_and_base(material, v, light, model):
@@ -132,12 +141,18 @@ def fresnel(material, cosine):
 
 def brdf(material, v, l, model=Exact):
     v, l = np.array(v, float), np.atleast_2d(np.array(l, float))
-    _, shape, cosine = highlight(v, l, material.width)
+    shape, cosine = highlight(v, l, material.width)
     bounced, base = bounced_and_base(material, v, np.maximum(l[:, 2], 0), model)
     return np.where(l[:, 2:] > 0, fresnel(material, cosine) * shape[:, None] + bounced + base, 0)
 
 
 # The sampler
+
+
+@lru_cache(None)
+def cap(v, a):
+    """Return the lower edge height and fraction of cap area sampled for the highlight."""
+    return sampling.cap(np.array(v), a)
 
 
 def chances(material, v, model=Exact):
@@ -161,7 +176,8 @@ def pdf(material, v, l, model=Exact):
     first, extra, matte = chances(material, v, model)
     q, z = material.width**2, np.maximum(l[:, 2], 0)
     ring = z / (np.pi * (z * z + q) * np.log1p(1 / q))
-    return first * highlight(v, l, material.width)[0] + extra * ring + matte * z / np.pi
+    reflection = sampling.pdf(v, l, material.width, cap(tuple(v), material.width))
+    return first * reflection + extra * ring + matte * z / np.pi
 
 
 def draw(material, v, u, model=Fitted):
@@ -170,10 +186,10 @@ def draw(material, v, u, model=Fitted):
     _, extra, matte = chances(material, v, model)
     turn = 2 * np.pi * u[:, 1]
 
-    # Reflect about a visible normal, drawn from a spherical cap.
+    # Sample the cap above its lower edge to find the facet that reflects the view.
     stretched = v * [a, a, 1]
     stretched = stretched / np.linalg.norm(stretched)
-    z = 1 - u[:, 0] * (1 + stretched[2])
+    z = 1 - u[:, 0] * (1 - cap(tuple(v), a)[0])
     ring = np.sqrt(np.clip(1 - z * z, 0, 1))
     normal = (stretched + np.stack([ring * np.cos(turn), ring * np.sin(turn), z], 1)) * [a, a, 1]
     normal /= np.linalg.norm(normal, axis=1, keepdims=True)
@@ -205,7 +221,7 @@ def reflected(material, v):
     grid_z, grid_turn = np.meshgrid(z, turn, indexing="ij")
     side = np.sqrt(1 - grid_z**2)
     l = np.stack([side * np.cos(grid_turn), side * np.sin(grid_turn), grid_z], -1)
-    _, shape, cosine = highlight(v, l, a)
+    shape, cosine = highlight(v, l, a)
     rows = (fresnel(material, cosine) * shape[..., None]).mean(1) * (2 * np.pi * z * dz)[:, None]
 
     # The other parts depend on the light's height alone.
@@ -229,6 +245,7 @@ def print_expected():
     up, side = np.array([0, 0, 1.0]), np.array([1.0, 0, 0])
     oblique, opposite, beside = np.array([0.48, -0.64, 0.6]), np.array([-0.48, 0.64, 0.6]), np.array([0.64, 0.48, 0.6])
     below, tilted = np.array([0.96, 0, -0.28]), np.array([0.6, 0, 0.8])
+    just_below = np.array([-0.59925117, 0.79900156, -0.04993760])
     shallow, near = np.array([0.59699246, -0.79598995, 0.1]), np.array([-0.47, 0.64, 0.60786512])
 
     print("BRDF, with the relative error of the shader's fits:")
@@ -252,15 +269,19 @@ def print_expected():
         ("plastic up", plastic, oblique, up),
         ("plastic beside", plastic, oblique, beside),
         ("plastic below", plastic, oblique, below),
+        ("plastic just below", plastic, oblique, just_below),
         ("metal up", metal, oblique, up),
         ("metal below", metal, oblique, below),
+        ("metal just below", metal, oblique, just_below),
         ("blend opposite", blend, oblique, opposite),
         ("blend beside", blend, oblique, beside),
         ("mirror peak", mirror, up, up),
         ("mirror tilted", mirror, up, tilted),
         ("plastic at grazing view", plastic, side, up),
         ("rough metal up", rough_metal, oblique, up),
+        ("rough metal tilted away", rough_metal, oblique, np.array([-0.6, 0, 0.8])),
         ("plastic tilted", plastic, oblique, tilted),
+        ("black", Material(0, 1, 0, (0, 0, 0)), up, up),
     ):
         value = pdf(material, v, l)[0]
         print(f"  {name}: {value:.9g} {abs(pdf(material, v, l, Fitted)[0] / value - 1):.1e}")
