@@ -1,0 +1,416 @@
+import workgroup::context::WORKGROUP_SIZE;
+import nibe_gpu::device::weighted_runs::{weighted_box_runs, weighted_runs};
+import nibe_gpu::dispatch::linear_invocation_index;
+import nibe_gpu::geom::box::Box_3d_f32;
+import nibe_gpu::math::integer::division::div_ceil_u32;
+
+@group(1) @binding(0) var<storage, read_write> seed: array<u32>;
+@group(1) @binding(1) var<storage, read> weights: array<u32>;
+@group(1) @binding(2) var<storage, read_write> box_seed: array<u32>;
+@group(1) @binding(3) var<storage, read> boxes: array<Box_3d_f32>;
+@group(1) @binding(4) var<storage, read_write> work: array<u32>;
+@group(1) @binding(5) var<storage, read_write> cuts: array<u32>;
+@group(1) @binding(6) var<storage, read_write> marks: array<u32>;
+
+fn put_box(i: u32, low: vec3f, high: vec3f) {
+    let a = bitcast<vec3u>(low);
+    let b = bitcast<vec3u>(high);
+    box_seed[8u*i] = a.x;
+    box_seed[8u*i+1u] = a.y;
+    box_seed[8u*i+2u] = a.z;
+    box_seed[8u*i+4u] = b.x;
+    box_seed[8u*i+5u] = b.y;
+    box_seed[8u*i+6u] = b.z;
+}
+
+// Set the x bounds to `x` and `x + 1`. The other two sides have length 1,
+// so a row spanning distance `d` along x has half-area `2*d + 1`.
+fn put_cube(i: u32, x: f32) {
+    put_box(i, vec3f(x, 0.0, 0.0), vec3f(x + 1.0, 1.0, 1.0));
+}
+
+// Leave a gap of 97 units between the first three cubes and the last
+// seven. Cutting at the gap keeps both bounding boxes small.
+fn fill_gap(lane: u32) {
+    if lane != 0u { return; }
+    for (var i = 0u; i < 10u; i++) {
+        put_cube(i, f32(i) + select(0.0, 97.0, i >= 3u));
+    }
+}
+
+// Double the starting x coordinate at each step so a few distant items
+// can dominate the cost of a cut. The largest is 2^23, so `x + 1` is exact.
+fn fill_doubling(lane: u32) {
+    if lane != 0u { return; }
+    for (var i = 0u; i < 24u; i++) {
+        put_cube(i, f32(1u << i));
+    }
+}
+
+// A gap of 99 units separates the first cube from the other nine.
+// The cheapest first cut leaves that one cube on its own.
+fn fill_outlier(lane: u32) {
+    if lane != 0u { return; }
+    for (var i = 0u; i < 10u; i++) {
+        put_cube(i, f32(i) + select(0.0, 99.0, i >= 1u));
+    }
+}
+
+// Alternate between two positions 10 units apart. Every group of two
+// or more consecutive cubes spans both positions. Only isolating one
+// cube can reduce the weighted area when each item weighs 1.
+fn fill_alternating(lane: u32) {
+    if lane != 0u { return; }
+    for (var i = 0u; i < 32u; i++) {
+        put_cube(i, f32(10u * (i % 2u)));
+    }
+}
+
+// A gap of 99 units separates the first cube from a row of twelve.
+fn fill_far_row(lane: u32) {
+    if lane != 0u { return; }
+    for (var i = 0u; i < 13u; i++) {
+        put_cube(i, f32(i) + select(0.0, 99.0, i >= 1u));
+    }
+}
+
+// Each box extends from -2^28 to 2^28 on y and z. Vary the x ranges
+// so the whole list spans the same limits on x but cuts differ in cost.
+fn fill_domain_edge(lane: u32) {
+    if lane != 0u { return; }
+    let p = 268435456.0;
+    let x = array<vec2f, 6>(
+        vec2f(-134217728.0, p),
+        vec2f(134217728.0, p),
+        vec2f(-201326592.0, -134217728.0),
+        vec2f(-201326592.0, 134217728.0),
+        vec2f(-p, -134217728.0),
+        vec2f(-p, -134217728.0),
+    );
+    for (var i = 0u; i < 6u; i++) {
+        put_box(i, vec3f(x[i].x, -p, -p), vec3f(x[i].y, p, p));
+    }
+}
+
+fn fill_invalid(lane: u32) {
+    if lane == 0u { seed[512] = 11u; }
+}
+
+// Weight 2 in the first tile and weight 1 in the second.
+fn fill_step(lane: u32) {
+    for (var i = 256u + lane; i < 512u; i += WORKGROUP_SIZE) {
+        seed[i] = 1u;
+    }
+}
+
+fn mixed_weight(i: u32) -> u32 {
+    return (i * 13u + i / 17u) % 4u;
+}
+
+// Vary the weights, positions and box sizes across five tiles. Small
+// integers keep the costs exact in `f32` for all three penalty values.
+fn fill_mixed(lane: u32) {
+    for (var i = lane; i < 1100u; i += WORKGROUP_SIZE) {
+        seed[i] = mixed_weight(i);
+        // Shift the range of x coordinates by one unit every 100 items.
+        let low = vec3u((i / 100u) + (i * 7u) % 3u, (i * 5u + i / 9u) % 13u, (i * 11u + i / 31u) % 12u);
+        let size = vec3u(1u + i % 2u, 1u + (i / 3u) % 2u, 1u + (i / 7u) % 3u);
+        put_box(i, vec3f(low), vec3f(low + size));
+    }
+}
+
+fn half_area(low: vec3f, high: vec3f) -> f32 {
+    let d = high - low;
+    return d.x * d.y + d.y * d.z + d.z * d.x;
+}
+
+{% macro phases(name, n, cap, underfill) %}
+{% for phase in range(4) %}
+
+fn {{ name }}_{{ phase }}(lane: u32, @builtin(workgroup_id) group: vec3u,
+    @builtin(num_workgroups) grid: vec3u) {
+    let i = linear_invocation_index(group, grid, lane, WORKGROUP_SIZE);
+    weighted_box_runs({{ n }}u, {{ cap }}u, {{ underfill }}, {{ phase }}u, i, &weights, &boxes, &work, &cuts);
+}
+{% endfor %}
+{% endmacro %}
+
+{% macro dispatches(name, n, levels, emit=true) %}
+{% set tiles = (n+255)//256 %}
+@buffer(work, {{ n+72*tiles+2 }}u, 0xdeadbeefu)
+@buffer(cuts, {{ n+3 }}u, 0xdeadbeefu)
+@setup({{ name }}_0, {{ tiles+1 }}, 1, 1)
+@setup({{ name }}_1)
+{% for level in range(levels) %}
+@setup({{ name }}_2, {{ tiles+1 }}, 1, 1)
+@setup({{ name }}_1)
+{% endfor %}
+{% if emit %}
+@setup({{ name }}_3, {{ tiles+1 }}, 1, 1)
+{% endif %}
+{% endmacro %}
+
+{# The expected words start with the run count and offsets, or the two
+   status words for an unfinished split. The pending cases stop after
+   zero, one or two levels. Without a box setup, each box is a point
+   at the origin. #}
+{% for name,n,cap,underfill,levels,weight,fill,expected in [
+    ("empty",0,0,"0.0",1,1,"",[0,0]),
+    ("singleton",1,7,"0.0",1,7,"",[1,0,1]),
+    ("fits",513,513,"0.0",2,1,"",[1,0,513]),
+    ("zeros",513,0,"0.0",2,0,"",[1,0,513]),
+    ("invalid",513,10,"0.0",2,2,"invalid",[0,0]),
+    ("gap",10,5,"0.0",12,1,"gap",[3,0,3,6,10]),
+    ("gap_mild",10,5,"0.25",12,1,"gap",[3,0,3,6,10]),
+    ("gap_full",10,5,"1.0",12,1,"gap",[2,0,5,10]),
+    ("gap_negative",10,5,"-1.0",12,1,"gap",[3,0,3,6,10]),
+    ("gap_never",10,5,"1.0e38",12,1,"gap",[2,0,5,10]),
+    ("outlier",10,5,"0.0",12,1,"outlier",[3,0,1,5,10]),
+    ("one_place",8,2,"0.0",9,1,"",[4,0,2,4,6,8]),
+    ("across_tiles",600,100,"0.0",30,1,"",[6,0,100,200,300,400,500,600]),
+    ("tile_edge",512,256,"0.0",27,2,"step",[3,0,128,256,512]),
+    ("aligned",1024,64,"0.0",30,1,"",[16,0,64,128,192,256,320,384,448,512,576,640,704,768,832,896,960,1024]),
+    ("pending_start",600,100,"0.0",0,1,"",[0,1]),
+    ("pending_one",600,100,"0.0",1,1,"",[0,2]),
+    ("pending_two",600,100,"0.0",2,1,"",[0,2]),
+    ("three_levels",600,100,"0.0",3,1,"",[6,0,100,200,300,400,500,600]),
+] %}
+{{ phases(name, n, cap, underfill) }}
+
+{% if fill in ["invalid", "step"] %}
+@buffer(seed, {{ n }}u, {{ weight }}u)
+@buffer_view(weights, seed)
+@setup(fill_{{ fill }})
+@buffer(box_seed, {{ 8*n }}u, 0u)
+{% else %}
+@buffer(weights, {{ [n, 1]|max }}u, {{ weight }}u)
+@buffer(box_seed, {{ 8*([n, 1]|max) }}u, 0u)
+{% endif %}
+@buffer_view(boxes, box_seed)
+{% if fill in ["gap", "outlier"] %}
+@setup(fill_{{ fill }})
+{% endif %}
+{{ dispatches(name, n, levels) }}
+@expects(true)
+fn test_{{ name }}(lane: u32) -> bool {
+    let expected = array({% for x in expected %}{{ x }}u, {% endfor %});
+    for (var i = 0u; i < {{ expected|length }}u; i++) {
+        if cuts[i] != expected[i] { return false; }
+    }
+    return work[{{ n+72*((n+255)//256)+1 }}] == 0xdeadbeefu && cuts[{{ n+2 }}] == 0xdeadbeefu;
+}
+{% endfor %}
+
+fn greedy_0(lane: u32, @builtin(workgroup_id) group: vec3u,
+    @builtin(num_workgroups) grid: vec3u) {
+    weighted_runs(10u, 5u, 0u, linear_invocation_index(group, grid, lane, WORKGROUP_SIZE), &weights, &work, &cuts);
+}
+
+fn greedy_1(lane: u32, @builtin(workgroup_id) group: vec3u,
+    @builtin(num_workgroups) grid: vec3u) {
+    weighted_runs(10u, 5u, 1u, linear_invocation_index(group, grid, lane, WORKGROUP_SIZE), &weights, &work, &cuts);
+}
+
+fn greedy_2(lane: u32, @builtin(workgroup_id) group: vec3u,
+    @builtin(num_workgroups) grid: vec3u) {
+    weighted_runs(10u, 5u, 2u, linear_invocation_index(group, grid, lane, WORKGROUP_SIZE), &weights, &work, &cuts);
+}
+
+// With the weights from the gap case, the greedy split fills the first
+// run with five items. Two of them lie across the gap.
+@buffer(weights, 10u, 1u)
+@buffer(work, 32u, 0u)
+@buffer(cuts, 12u, 0u)
+@setup(greedy_0, 2, 1, 1)
+@setup(greedy_1)
+@setup(greedy_2, 2, 1, 1)
+@expects(array<u32, 4>(2u, 0u, 5u, 10u))
+fn test_greedy_runs_straddle_gap(lane: u32) -> array<u32, 4> {
+    return array<u32, 4>(cuts[0], cuts[1], cuts[2], cuts[3]);
+}
+
+{{ phases("heavy", 6, 4294967295, "0.0") }}
+
+// The total is three full caps plus 1, too large for `u32`. All costs
+// are zero. Items 0 and 1 fill one run exactly, so cutting before item 2
+// avoids waste. For the last three items both cuts tie and index 4 wins.
+@buffer(weights, array(0xfffffffeu, 1u, 0xffffffffu, 0x80000000u, 0x7fffffffu, 1u))
+@buffer(box_seed, 48u, 0u)
+@buffer_view(boxes, box_seed)
+{{ dispatches("heavy", 6, 9) }}
+@expects(array<u32, 6>(4u, 0u, 2u, 3u, 4u, 6u))
+fn test_heavy(lane: u32) -> array<u32, 6> {
+    return array<u32, 6>(cuts[0], cuts[1], cuts[2], cuts[3], cuts[4], cuts[5]);
+}
+
+{{ phases("domain_edge", 6, 4294967295, "1.0") }}
+
+// Every first cut wastes a run, so each cost includes the same penalty.
+// At these coordinate and weight limits the costs exceed 2^93. The
+// cheapest cut is before item 4, then the left part splits before item 2
+// and finally before item 1. A tie on the first cut would pick item 3.
+@buffer(weights, array(0x80000000u, 0xffffffffu, 0u, 0xaaaaaaaau, 0x7fffffffu, 0x40000000u))
+@buffer(box_seed, 48u, 0u)
+@buffer_view(boxes, box_seed)
+@setup(fill_domain_edge)
+{{ dispatches("domain_edge", 6, 9) }}
+@expects(array<u32, 6>(4u, 0u, 1u, 2u, 4u, 6u))
+fn test_domain_edge(lane: u32) -> array<u32, 6> {
+    return array<u32, 6>(cuts[0], cuts[1], cuts[2], cuts[3], cuts[4], cuts[5]);
+}
+
+{{ phases("peeling", 32, 1, "0.0") }}
+
+// Isolating one item per level would take 31 levels. After 10 such cuts,
+// halving splits the remaining 22 items into singletons in 5 more levels.
+// That is exactly the bound of 15, so halving cannot start a level late.
+@buffer(weights, 32u, 1u)
+@buffer(box_seed, 256u, 0u)
+@buffer_view(boxes, box_seed)
+@setup(fill_alternating)
+{{ dispatches("peeling", 32, 15) }}
+@expects(true)
+fn test_peeling_finishes_by_halving(lane: u32) -> bool {
+    for (var i = 0u; i <= 32u; i++) {
+        if cuts[i+1u] != i { return false; }
+    }
+    return cuts[0] == 32u;
+}
+
+{% for name,underfill,open in [("underfill_eight","8.0",2), ("underfill_above_eight","64.0",1)] %}
+{{ phases(name, 13, 5, underfill) }}
+
+// The list weighs 12 caps. Cutting off the distant first item wastes a
+// run but saves about 11 caps' worth of cost, so it wins at 8 and loses
+// at 64. The only cut that wastes nothing is before the last item. Two
+// levels later the first choice leaves two parts over the cap and the
+// second leaves one.
+@buffer(weights, array(3u, 5u, 5u, 5u, 5u, 5u, 5u, 5u, 5u, 5u, 5u, 2u, 5u))
+@buffer(box_seed, 104u, 0u)
+@buffer_view(boxes, box_seed)
+@setup(fill_far_row)
+{{ dispatches(name, 13, 2) }}
+@expects(vec2u(0u, {{ open }}u))
+fn test_{{ name }}(lane: u32) -> vec2u {
+    return vec2u(cuts[0], cuts[1]);
+}
+{% endfor %}
+
+{{ phases("doubling", 24, 1, "0.0") }}
+
+// The widening gaps favour uneven cuts. With a cap of 1, all 24 items
+// must have their own runs by the end of level 15.
+@buffer(weights, 24u, 1u)
+@buffer(box_seed, 192u, 0u)
+@buffer_view(boxes, box_seed)
+@setup(fill_doubling)
+{{ dispatches("doubling", 24, 15) }}
+@expects(true)
+fn test_doubling(lane: u32) -> bool {
+    for (var i = 0u; i <= 24u; i++) {
+        if cuts[i+1u] != i { return false; }
+    }
+    return cuts[0] == 24u;
+}
+
+{{ phases("unfinished", 600, 100, "0.0") }}
+
+// Two parts still exceed the cap after two levels. Phase 3 must preserve
+// both status words and leave the next word untouched.
+@buffer(weights, 600u, 1u)
+@buffer(box_seed, 4800u, 0u)
+@buffer_view(boxes, box_seed)
+{{ dispatches("unfinished", 600, 2) }}
+@expects(array<u32, 3>(0u, 2u, 0xdeadbeefu))
+fn test_unfinished_emit_writes_nothing(lane: u32) -> array<u32, 3> {
+    return array<u32, 3>(cuts[0], cuts[1], cuts[2]);
+}
+
+{% for name,cap,underfill in [("mixed_small",5,"0.0"), ("mixed_medium",37,"0.25"), ("mixed_large",700,"1.0")] %}
+{{ phases(name, 1100, cap, underfill) }}
+
+@buffer(seed, 1100u, 0u)
+@buffer_view(weights, seed)
+@buffer(box_seed, 8800u, 0u)
+@buffer_view(boxes, box_seed)
+@buffer(marks, 1101u, 0u)
+@setup(fill_mixed)
+{{ dispatches(name, 1100, 33) }}
+@expects(true)
+fn test_{{ name }}(lane: u32) -> bool {
+    if lane != 0u { return true; }
+    let n = 1100u;
+    let cap = {{ cap }}u;
+    let underfill = {{ underfill }};
+    let far = vec3f(1.0e30);
+    // Compute the expected starts directly from the cut rule. Sum the
+    // weights as integers and rebuild the right box for each candidate
+    // without dividing the list into tiles.
+    marks[0] = 1u;
+    for (var level = 0u; level < 33u; level++) {
+        var a = 0u;
+        while a < n {
+            var b = a + 1u;
+            while b < n && marks[b] == 0u { b++; }
+            var total = 0u;
+            var low = far;
+            var high = -far;
+            for (var i = a; i < b; i++) {
+                total += weights[i];
+                low = min(low, boxes[i].low);
+                high = max(high, boxes[i].high);
+            }
+            if total > cap {
+                // For 1,100 items, the first 22 levels allow a single item
+                // on either side. Later cuts must halve the part.
+                var margin = 1u;
+                if level >= 22u { margin = (b - a) / 2u; }
+                let fine = underfill * half_area(low, high) * f32(cap);
+                var best = 0u;
+                var best_cost = 0.0;
+                var best_waste = 0u;
+                var best_spread = 0u;
+                var left = 0u;
+                var left_low = far;
+                var left_high = -far;
+                for (var k = a + 1u; k < b; k++) {
+                    left += weights[k-1u];
+                    left_low = min(left_low, boxes[k-1u].low);
+                    left_high = max(left_high, boxes[k-1u].high);
+                    if k - a < margin || b - k < margin { continue; }
+                    var right_low = far;
+                    var right_high = -far;
+                    for (var i = k; i < b; i++) {
+                        right_low = min(right_low, boxes[i].low);
+                        right_high = max(right_high, boxes[i].high);
+                    }
+                    let right = total - left;
+                    let waste = u32(div_ceil_u32(left, cap) + div_ceil_u32(right, cap) > div_ceil_u32(total, cap));
+                    let cost = half_area(left_low, left_high) * f32(left)
+                        + half_area(right_low, right_high) * f32(right) + f32(waste) * fine;
+                    let spread = max(k - a, b - k) - min(k - a, b - k);
+                    var wins = best == 0u || cost < best_cost;
+                    if cost == best_cost && waste < best_waste { wins = true; }
+                    if cost == best_cost && waste == best_waste && spread < best_spread { wins = true; }
+                    if wins {
+                        best = k;
+                        best_cost = cost;
+                        best_waste = waste;
+                        best_spread = spread;
+                    }
+                }
+                marks[best] = 1u;
+            }
+            a = b;
+        }
+    }
+    var runs = 0u;
+    for (var i = 0u; i < n; i++) {
+        if marks[i] != 0u {
+            runs++;
+            if cuts[runs] != i { return false; }
+        }
+    }
+    return cuts[0] == runs && cuts[runs+1u] == n && cuts[n+2u] == 0xdeadbeefu;
+}
+{% endfor %}
